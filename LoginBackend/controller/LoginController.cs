@@ -1,5 +1,8 @@
+using System.Security.Claims;
 using LoginBackend.model;
 using LoginBackend.service;
+using LoginBackend.Utils;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 
@@ -8,55 +11,29 @@ namespace LoginBackend.controller;
 
 [ApiController]
 [Route("api/[controller]")]
-[EnableRateLimiting("login")]
-public class LoginController : ControllerBase
+public class LoginController(UserService userService) : ControllerBase
 {
-    
-    private readonly IUserService _userService;
-    
-    public LoginController(UserService userService)
-    {
-        _userService = userService;
-    }
-
+    [Authorize]
     [HttpPost("hello")]
-    public IActionResult Hello()
-    {
-        Request.Cookies.TryGetValue("token", out var token);
-        
-        var loggedUser = _userService.GetUser(token);
-
-        if (loggedUser != null)
-        {
-            return Ok();
-        }
-        return Unauthorized();
-    }
-
+    public IActionResult Hello() => Ok();
 
     [HttpPost("user")]
-    public IActionResult Login([FromBody] UserRequest? user)
+    [EnableRateLimiting("login")]
+    public async Task<IActionResult> Login(UserRequest user, CancellationToken cancellationToken)
     {
+        var token = await userService.Login(user, cancellationToken);
+        if (token is null)
+            return Unauthorized("Wrong username or password");
 
-        string authToken = Request.Headers.Authorization;
-        
-        var loggedUser = _userService.GetUser(authToken);
-
-        if (loggedUser != null)
-        {
-            return Ok(loggedUser.SessionToken.Token);
-        }
-        
-        
-        User? loginUser = _userService.Login(user, authToken);
-
-        if (loginUser == null)
-        {
-            return BadRequest("Wrong username or password");
-        }
-    
-        return Ok(loginUser.SessionToken.Token);
+        Response.Headers.CacheControl = "no-store";
+        return Ok(token);
     }
-    
-    
+
+    [Authorize]
+    [HttpPost("logout")]
+    public async Task<IActionResult> Logout(CancellationToken cancellationToken)
+    {
+        await userService.Logout(User.FindFirstValue(SessionAuthenticationHandler.TokenHashClaim)!, cancellationToken);
+        return NoContent();
+    }
 }

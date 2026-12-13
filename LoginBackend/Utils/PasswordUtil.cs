@@ -37,7 +37,7 @@ public class PasswordUtil
             hasher.MemorySize = 65536;
             hasher.Iterations = 4;
             byte[] newHash = hasher.GetBytes(32);
-            return newHash.SequenceEqual(storedHash); 
+            return CryptographicOperations.FixedTimeEquals(newHash, storedHash);
         }
     }
 }

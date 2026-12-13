@@ -1,19 +1,12 @@
 using System.Security.Cryptography;
+using System.Text;
 
 namespace LoginBackend.Utils;
 
 public class SessionUtil
 {
-    public static string GenerateToken(string userId)
-    {
-        var randomBytes = new byte[32];
-        using (var rng = RandomNumberGenerator.Create())
-        {
-            rng.GetBytes(randomBytes);
-        }
+    public static string GenerateToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 
-        var randomPart = Convert.ToBase64String(randomBytes);
-
-        return $"{userId}:{randomPart}";
-    }
+    public static string HashToken(string token) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 }

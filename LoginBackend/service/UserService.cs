@@ -1,104 +1,57 @@
 using LoginBackend.model;
 using LoginBackend.Utils;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace LoginBackend.service;
 
-public class UserService(UserDatabase userDatabase) : IUserService
+public class UserService(UserDatabase database)
 {
-    public bool AlreadyExist(string name)
+    public async Task<User?> Register(UserRequest request, CancellationToken cancellationToken)
     {
-        return userDatabase.Users.Any(u => u.Name == name);
-    }
-
-
-    public User AddUser(UserRequest user)
-    {
-        if (AlreadyExist(user.Name))
-        {
-            throw new Exception($"User {user.Name} already exist");
-        }
-
         var salt = PasswordUtil.GenerateSalt(16);
-        var password = PasswordUtil.HashPassword(user.Password, salt);
-        var newUser = new User(user.Name, password, salt);
-
-        userDatabase.Users.Add(newUser);
-        userDatabase.SaveChanges();
-        return newUser;
+        var user = new User(request.Name, PasswordUtil.HashPassword(request.Password, salt), salt);
+        database.Users.Add(user);
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken);
+            return user;
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_Users_Name" })
+        {
+            return null;
+        }
     }
 
-    public User UpdateUser(User user)
+    public async Task<string?> Login(UserRequest request, CancellationToken cancellationToken)
     {
-        throw new NotImplementedException();
+        var user = await database.Users.Include(u => u.SessionToken)
+            .SingleOrDefaultAsync(u => u.Name == request.Name, cancellationToken);
+        if (user is null || !PasswordUtil.VerifyPassword(request.Password, user.Hash, user.Password))
+        {
+            return null;
+        }
+
+        var token = SessionUtil.GenerateToken();
+        user.SessionToken ??= new SessionToken();
+        user.SessionToken.TokenHash = SessionUtil.HashToken(token);
+        user.SessionToken.ExpirationDate = DateTimeOffset.UtcNow.AddHours(12);
+        await database.SaveChangesAsync(cancellationToken);
+        return token;
     }
 
-    public void DeleteUser(User user)
+    public Task<string?> FindSessionUserId(string tokenHash, CancellationToken cancellationToken)
     {
-        throw new NotImplementedException();
+        var now = DateTimeOffset.UtcNow;
+        return database.Users.Where(user => user.SessionToken != null
+            && user.SessionToken.TokenHash == tokenHash
+            && user.SessionToken.ExpirationDate > now)
+            .Select(user => user.Uuid)
+            .FirstOrDefaultAsync(cancellationToken);
     }
 
-    public User? Login(UserRequest user,  string authToken)
-    {
-        
-        var tokenUser = GetUser(authToken);
-
-        if (tokenUser != null)
-        {
-            return tokenUser;
-        }
-        
-        var lUser= userDatabase.Users.Include(u => u.SessionToken).FirstOrDefault(u => u.Name == user.Name);
-
-        if (lUser == null)
-        {
-            return null;
-        }
-        
-        var validLogin =  PasswordUtil.VerifyPassword(user.Password, lUser.Hash, lUser.Password);
-        
-        if (!validLogin)
-        {
-            return null;
-        }
-
-        if (lUser.SessionToken == null || lUser.SessionToken.ExpirationDate < DateTime.Now)
-        {
-            var session = new SessionToken
-            {
-                User = lUser,
-                Uuid = lUser.Uuid,
-                Token = SessionUtil.GenerateToken(lUser.Uuid),
-                ExpirationDate = DateTime.Now.AddHours(12)
-            };
-            lUser.SessionToken = session;
-            userDatabase.Users.Update(lUser);
-            userDatabase.SaveChanges();
-        }
-        return lUser;
-    }
-
-
-    public User? GetUser(string token)
-    {
-        if (String.IsNullOrEmpty(token))
-        {
-            return null;
-        }
-
-        var user = userDatabase.Users.Include(u => u.SessionToken).FirstOrDefault(user => user.SessionToken.Token == token);
-
-        if (user == null)
-        {
-            return null;
-        }
-        
-        if (user.SessionToken.ExpirationDate < DateTime.Now)
-        {
-            return null;
-        }
-
-        return user;
-
-    }
+    public Task<int> Logout(string tokenHash, CancellationToken cancellationToken) =>
+        database.SessionTokens.Where(session => session.TokenHash == tokenHash)
+            .ExecuteDeleteAsync(cancellationToken);
 }

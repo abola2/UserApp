@@ -11,25 +11,13 @@ namespace LoginBackend.controller;
 [EnableRateLimiting("login")]
 public class RegisterController(UserService userService) : ControllerBase
 {
-    
-    private readonly IUserService _userService = userService;
-
-
     [HttpPost]
-    public IActionResult Register([FromBody] UserRequest user)
+    public async Task<IActionResult> Register(UserRequest request, CancellationToken cancellationToken)
     {
-        if (_userService.AlreadyExist(user.Name))
-        {
-            return BadRequest("User already exists.");
-        }
-
-        if (String.IsNullOrEmpty(user.Password) && String.IsNullOrEmpty(user.Name))
-        {
-            return BadRequest("Password and Name are required.");
-        }
-
-        _userService.AddUser(user);
-        return Created("/users/" + user.Name, user);
+        var user = await userService.Register(request, cancellationToken);
+        return user is null
+            ? Conflict("User already exists.")
+            : StatusCode(StatusCodes.Status201Created, new { id = user.Uuid, name = user.Name });
     }
     
     

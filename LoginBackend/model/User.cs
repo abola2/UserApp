@@ -1,9 +1,11 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
 
 namespace LoginBackend.model;
 
 [Table("Users")]
+[Index(nameof(Name), IsUnique = true)]
 public class User(string name, Byte[] password, Byte[] hash)
 {
     [DatabaseGenerated(DatabaseGeneratedOption.Identity)] 
