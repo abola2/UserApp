@@ -11,7 +11,8 @@ public class SessionToken
     [Key]
     public String SessionTokenId { get; set; }
     
-    public String Token { get; set; }
+    [Column("Token")]
+    public string TokenHash { get; set; } = null!;
 
     [ForeignKey(nameof(User))]
     public String? Uuid { get; set; }

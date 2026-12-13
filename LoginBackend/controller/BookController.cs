@@ -1,31 +1,34 @@
+using System.Security.Claims;
 using LoginBackend.mapper;
 using LoginBackend.model;
 using LoginBackend.service;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace LoginBackend.controller;
 
 
 [ApiController]
+[Authorize]
 [Route("api/[controller]")]
 public class BookController : ControllerBase
 {
     
-    private readonly IUserService _userService;
+    private readonly UserDatabase _database;
     private readonly IBookService _bookService;
     
-    public BookController(UserService userService, BookService bookService)
+    public BookController(UserDatabase database, BookService bookService)
     {
-        _userService = userService;
+        _database = database;
         _bookService = bookService;
     }
+
+    private User? CurrentUser() => _database.Users.Find(User.FindFirstValue(ClaimTypes.NameIdentifier));
     
     [HttpPost("new")]
-    public IActionResult AddBook([FromBody] Book? book)
+    public IActionResult AddBook([FromBody] Book book)
     {
-        Request.Cookies.TryGetValue("token", out var token);
-
-        User? loginUser = _userService.GetUser(token);
+        var loginUser = CurrentUser();
 
         if (loginUser == null)
         {
@@ -45,9 +48,7 @@ public class BookController : ControllerBase
     [HttpGet("get")]
     public IActionResult GetBooks()
     {
-        Request.Cookies.TryGetValue("token", out var token);
-
-        User? loginUser = _userService.GetUser(token);
+        var loginUser = CurrentUser();
 
         if (loginUser == null)
         {
@@ -63,9 +64,7 @@ public class BookController : ControllerBase
     [HttpPost("remove")]
     public IActionResult RemoveBook([FromBody] RemoveBook removeBook)
     {
-        Request.Cookies.TryGetValue("token", out var token);
-
-        User? loginUser = _userService.GetUser(token);
+        var loginUser = CurrentUser();
 
         if (loginUser == null)
         {
