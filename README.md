@@ -26,8 +26,8 @@ the schema on first startup. Existing SQLite data is not imported automatically.
 - `POST /api/login/user` accepts the same credentials and returns a session
   token as a string. Invalid credentials return `401`. A new login replaces
   the account's previous session; sessions expire after 12 hours.
-- Send `Authorization: Bearer <token>` to `POST /api/login/hello` and the book
-  endpoints. `POST /api/login/logout` revokes the current token and returns `204`.
+- Send `Authorization: Bearer <token>` to `POST /api/login/hello` to check your
+  session. `POST /api/login/logout` revokes the current token and returns `204`.
   Deploy behind HTTPS outside local development.
 
 Clients using the old cookie or raw-token header must sign in again and switch

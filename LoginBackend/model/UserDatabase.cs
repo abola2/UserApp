@@ -9,8 +9,6 @@ public class UserDatabase : DbContext
     
     public DbSet<User> Users { get; set; }
     
-    public DbSet<Book> Books { get; set; }
-    
     public DbSet<SessionToken> SessionTokens { get; set; }
 
 }

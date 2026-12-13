@@ -21,7 +21,6 @@ public class User(string name, Byte[] password, Byte[] hash)
     public Byte[] Hash { get; set; } = hash;
 
     public SessionToken? SessionToken { get; set; }
-    public ICollection<Book> Books { get; } = new List<Book>();
     
     
 }
