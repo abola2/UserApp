@@ -1,6 +1,6 @@
 # 📚 Simple Auth API
 
-A User Authentication system built with ASP.NET Core Web API and Entity Framework Core. Designed as a backend training exercise for learning modern API development and secure authentication patterns.
+A user authentication system built with ASP.NET Core 10 and Entity Framework Core 10. Designed as a backend training exercise for learning modern API development and secure authentication patterns.
 
 ## Running
 
