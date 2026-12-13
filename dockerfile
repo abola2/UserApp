@@ -16,9 +16,5 @@ EXPOSE 8080
 WORKDIR /app
 COPY --link --from=build /app .
 
-# Change this path to the connection string
-RUN mkdir -p /app/data \
-    && chown -R app:app /app/data
-
 USER app
 ENTRYPOINT ["dotnet", "LoginBackend.dll"]

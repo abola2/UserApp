@@ -19,8 +19,11 @@ builder.Services.AddControllers();
 builder.Services.AddScoped<UserService>(); 
 builder.Services.AddScoped<BookService>(); 
 
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException("Set ConnectionStrings__DefaultConnection to a PostgreSQL connection string.");
+
 builder.Services.AddDbContext<UserDatabase>(options =>
-    options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseNpgsql(connectionString));
 
 builder.Services.Configure<ApiBehaviorOptions>(options =>
 {
