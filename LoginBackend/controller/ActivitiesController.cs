@@ -18,7 +18,7 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
     private string OwnerId => User.FindFirstValue(ClaimTypes.NameIdentifier)!;
 
     [HttpPost]
-    [TypeFilter(typeof(ActivityUploadSizeFilter))]
+    [ActivityUpload]
     public async Task<ActionResult<ActivitySummary>> Save(SaveActivity request, CancellationToken cancellationToken)
     {
         var maxPoints = limits.Value.MaxPoints;
@@ -28,12 +28,27 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
             return BadRequest($"Provide an ID, start time, positive duration and 2–{maxPoints} points.");
         }
 
+        var pauses = new List<PauseInterval>();
+        long previousPauseEnd = 0;
+        foreach (var pause in request.Pauses ?? [])
+        {
+            if (pause is null || pause.StartElapsedMs < previousPauseEnd
+                || pause.EndElapsedMs <= pause.StartElapsedMs || pause.EndElapsedMs > request.DurationMs)
+            {
+                return BadRequest("Pauses must be ordered, non-overlapping intervals within the activity duration.");
+            }
+
+            pauses.Add(pause);
+            previousPauseEnd = pause.EndElapsedMs;
+        }
+
         var activity = new Activity
         {
             OwnerId = OwnerId,
             Id = request.Id,
             StartedAt = request.StartedAt.ToUniversalTime(),
-            DurationMs = request.DurationMs
+            DurationMs = request.DurationMs,
+            MetadataJson = pauses.Count == 0 ? "{}" : new ActivityMetadata(pauses.ToArray()).ToJson()
         };
         long previous = 0;
         foreach (var sample in request.Points)
@@ -91,8 +106,11 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
         if (activity is null)
             return NotFound();
 
+        var pauses = ActivityMetadata.FromJson(activity.MetadataJson).Pauses ?? [];
+        var activeDurationMs = activity.DurationMs - pauses.Sum(p => p.EndElapsedMs - p.StartElapsedMs);
         return new ActivityDetail(activity.Id, activity.StartedAt, activity.DurationMs,
-            activity.Points.Select(p => new TimedPoint(p.Position.Y, p.Position.X, p.ElapsedMs)).ToArray());
+            activity.Points.Select(p => new TimedPoint(p.Position.Y, p.Position.X, p.ElapsedMs)).ToArray(),
+            pauses, activeDurationMs);
     }
 
     private IQueryable<Activity> OwnedActivities() =>
@@ -102,10 +120,12 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
         activities.Select(x => new ActivitySummary(x.Id, x.StartedAt, x.DurationMs));
 }
 
-public sealed record SaveActivity(Guid Id, DateTimeOffset StartedAt, long DurationMs, List<TimedPoint?>? Points);
+public sealed record SaveActivity(Guid Id, DateTimeOffset StartedAt, long DurationMs, List<TimedPoint?>? Points,
+    List<PauseInterval?>? Pauses = null);
 public sealed record TimedPoint(
     [property: JsonRequired] double Lat,
     [property: JsonRequired] double Lon,
     [property: JsonRequired] long ElapsedMs);
 public sealed record ActivitySummary(Guid Id, DateTimeOffset StartedAt, long DurationMs);
-public sealed record ActivityDetail(Guid Id, DateTimeOffset StartedAt, long DurationMs, TimedPoint[] Points);
+public sealed record ActivityDetail(Guid Id, DateTimeOffset StartedAt, long DurationMs, TimedPoint[] Points,
+    PauseInterval[] Pauses, long ActiveDurationMs);

@@ -9,6 +9,7 @@ public sealed class Activity
     public Guid Id { get; init; }
     public DateTimeOffset StartedAt { get; init; }
     public long DurationMs { get; init; }
+    public string MetadataJson { get; init; } = "{}";
     public List<ActivityPoint> Points { get; init; } = [];
 }
 

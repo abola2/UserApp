@@ -15,6 +15,7 @@ internal static class ActivitySchema
             duration_ms bigint NOT NULL,
             CONSTRAINT activities_owner_client_id_key UNIQUE (owner_id, client_activity_id)
         );
+        ALTER TABLE activities ADD COLUMN IF NOT EXISTS metadata jsonb NOT NULL DEFAULT '{{}}'::jsonb;
         CREATE INDEX IF NOT EXISTS ix_activities_history ON activities (owner_id, started_at DESC, client_activity_id);
         CREATE TABLE IF NOT EXISTS activity_points (
             activity_id bigint NOT NULL REFERENCES activities (activity_id) ON DELETE CASCADE,
