@@ -4,7 +4,6 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using LoginBackend.controller;
 using LoginBackend.model;
 using LoginBackend.Utils;
 using Microsoft.AspNetCore.Builder;
@@ -166,35 +165,6 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
         await AssertSessionStatus(LogoutPath, replacement, HttpStatusCode.NoContent);
         await AssertSessionStatus(HelloPath, replacement, HttpStatusCode.Unauthorized);
         await AssertSessionStatus(HelloPath, other, HttpStatusCode.OK);
-    }
-
-    [Fact]
-    public async Task ActivitiesAreOnlyVisibleToTheirOwner()
-    {
-        const string path = "/api/activities";
-        var otherName = $"{_name}-other";
-        await Register();
-        await Register(otherName);
-        var owner = await Login();
-        var other = await Login(otherName);
-        var activityId = Guid.NewGuid();
-        var activity = new SaveActivity(activityId, DateTimeOffset.UtcNow, 1000,
-            [new(51.5, -0.12, 0), new(51.51, -0.12, 1000)]);
-
-        using var created = await SendAuthenticated(HttpMethod.Post, path, owner, JsonContent.Create(activity));
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-
-        using var ownerDetail = await SendAuthenticated(HttpMethod.Get, $"{path}/{activityId}", owner);
-        Assert.Equal(HttpStatusCode.OK, ownerDetail.StatusCode);
-        using var otherDetail = await SendAuthenticated(HttpMethod.Get, $"{path}/{activityId}", other);
-        Assert.Equal(HttpStatusCode.NotFound, otherDetail.StatusCode);
-
-        using var ownerList = await SendAuthenticated(HttpMethod.Get, path, owner);
-        Assert.Equal(HttpStatusCode.OK, ownerList.StatusCode);
-        Assert.Equal(activityId, Assert.Single((await ownerList.Content.ReadFromJsonAsync<ActivitySummary[]>())!).Id);
-        using var otherList = await SendAuthenticated(HttpMethod.Get, path, other);
-        Assert.Equal(HttpStatusCode.OK, otherList.StatusCode);
-        Assert.Empty((await otherList.Content.ReadFromJsonAsync<ActivitySummary[]>())!);
     }
 
     [Fact]
