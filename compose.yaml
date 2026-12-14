@@ -5,12 +5,16 @@ services:
       - "127.0.0.1:8080:8080"
     environment:
       ConnectionStrings__DefaultConnection: "Host=db;Database=userapp;Username=userapp;Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD first}"
+      ActivityUpload__MaxPoints: "${ActivityUpload__MaxPoints:-100000}"
+      ActivityUpload__MaxRequestBytes: "${ActivityUpload__MaxRequestBytes:-16777216}"
     depends_on:
       db:
         condition: service_healthy
 
   db:
-    image: postgres:16-alpine
+    build:
+      context: .
+      dockerfile: postgres.Dockerfile
     environment:
       POSTGRES_DB: userapp
       POSTGRES_USER: userapp

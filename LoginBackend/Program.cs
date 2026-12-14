@@ -1,4 +1,5 @@
 ﻿using System.Threading.RateLimiting;
+using LoginBackend.controller;
 using LoginBackend.model;
 using LoginBackend.service;
 using LoginBackend.Utils;
@@ -12,6 +13,11 @@ using Microsoft.Extensions.DependencyInjection;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 builder.Services.AddControllers();
+builder.Services.AddOptions<ActivityUploadLimits>()
+    .BindConfiguration(ActivityUploadLimits.Section)
+    .Validate(limits => limits.MaxPoints >= 2 && limits.MaxRequestBytes > 0,
+        "ActivityUpload requires MaxPoints >= 2 and a positive MaxRequestBytes.")
+    .ValidateOnStart();
 builder.Services.AddScoped<UserService>(); 
 builder.Services.AddAuthentication(SessionAuthenticationHandler.SchemeName)
     .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, _ => { });
@@ -21,7 +27,7 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
     ?? throw new InvalidOperationException("Set ConnectionStrings__DefaultConnection to a PostgreSQL connection string.");
 
 builder.Services.AddDbContext<UserDatabase>(options =>
-    options.UseNpgsql(connectionString));
+    options.UseNpgsql(connectionString, postgres => postgres.UseNetTopologySuite()));
 
 builder.Services.AddRateLimiter(options =>
 {
@@ -61,6 +67,7 @@ using (var scope = app.Services.CreateScope())
     db.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_Users_Name" ON "Users" ("Name");""");
     // Legacy plaintext tokens had a user ID prefix followed by a colon.
     db.Database.ExecuteSqlRaw("""DELETE FROM "SessionToken" WHERE strpos("Token", ':') > 0;""");
+    ActivitySchema.EnsureCreated(db);
 }
 
 
