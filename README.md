@@ -35,6 +35,13 @@ to the Bearer header. On startup the API adds a unique username index to
 existing databases. If an existing database already contains duplicate names,
 resolve them before deploying this version.
 
+### Account tests
+
+With the .NET 10 SDK installed and Docker running, run `dotnet test` from the
+repository root. The xUnit suite hosts the real API and uses Testcontainers to
+start and remove an isolated PostgreSQL/PostGIS database. No Compose stack or
+database configuration is needed.
+
 ## Completed activities
 
 Record GPS points locally during an activity, such as a run or walk, even

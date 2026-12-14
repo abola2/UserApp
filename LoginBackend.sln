@@ -2,6 +2,8 @@
 Microsoft Visual Studio Solution File, Format Version 12.00
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LoginBackend", "LoginBackend\LoginBackend.csproj", "{0CE499F5-3B49-48ED-A903-8F9B96036E19}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LoginBackend.Tests", "LoginBackend.Tests\LoginBackend.Tests.csproj", "{8E602D8D-3592-45F4-BF9D-049F29BB220D}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -12,5 +14,9 @@ Global
 		{0CE499F5-3B49-48ED-A903-8F9B96036E19}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{0CE499F5-3B49-48ED-A903-8F9B96036E19}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{0CE499F5-3B49-48ED-A903-8F9B96036E19}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8E602D8D-3592-45F4-BF9D-049F29BB220D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8E602D8D-3592-45F4-BF9D-049F29BB220D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8E602D8D-3592-45F4-BF9D-049F29BB220D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8E602D8D-3592-45F4-BF9D-049F29BB220D}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal
