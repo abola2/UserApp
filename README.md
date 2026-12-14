@@ -34,3 +34,46 @@ Clients using the old cookie or raw-token header must sign in again and switch
 to the Bearer header. On startup the API adds a unique username index to
 existing databases. If an existing database already contains duplicate names,
 resolve them before deploying this version.
+
+## Completed activities
+
+Record GPS points locally during an activity, such as a run or walk, even
+when offline. After Finish, keep the completed activity locally until upload
+succeeds. There is no live upload endpoint. If the session has expired, sign
+in again before syncing; keep pending activities tied to the account that
+recorded them.
+
+All activity endpoints require `Authorization: Bearer <token>`:
+
+- `POST /api/activities` saves one completed activity and returns `201` with its summary
+  and a detail URL. Retrying the same ID under the same account returns `200`
+  with the original summary and does not overwrite the route.
+- `GET /api/activities?offset=0&limit=50` lists the account's summaries, newest first,
+  without GPS points. The maximum limit is 100.
+- `GET /api/activities/{id}` returns the summary and ordered timed points. A
+  missing activity or one owned by another account returns `404`.
+
+```json
+{
+  "id": "30f02879-67b5-4800-83b8-663829be58f4",
+  "startedAt": "2026-12-13T09:00:00Z",
+  "durationMs": 4000,
+  "points": [
+    { "lat": 51.507351, "lon": -0.127758, "elapsedMs": 0 },
+    { "lat": 51.507410, "lon": -0.127665, "elapsedMs": 4000 }
+  ]
+}
+```
+
+Generate the ID on the phone and reuse it across retries. `elapsedMs` is time
+since the activity started, not time since the previous sample. Uploads default
+to 2–100,000 points and at most 16 MiB. Set `ActivityUpload__MaxPoints` and
+`ActivityUpload__MaxRequestBytes` to tune these independently. Restart the API
+(or run `docker compose up -d` to apply updated Compose environment variables)
+without rebuilding the image. A reverse proxy may enforce its own body limit.
+Points are stored as PostGIS
+`geometry(Point, 4326)` with longitude as X and latitude as Y.
+
+The Compose database image includes PostGIS. For external PostgreSQL, install
+PostGIS and ensure the extension exists or allow the API startup role to
+create it. Startup adds activity tables without dropping account data.

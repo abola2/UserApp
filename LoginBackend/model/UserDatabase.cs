@@ -11,4 +11,30 @@ public class UserDatabase : DbContext
     
     public DbSet<SessionToken> SessionTokens { get; set; }
 
+    public DbSet<Activity> Activities => Set<Activity>();
+
+    protected override void OnModelCreating(ModelBuilder builder)
+    {
+        builder.Entity<Activity>(activity =>
+        {
+            activity.ToTable("activities", table => table.ExcludeFromMigrations());
+            activity.HasKey(x => x.Key);
+            activity.Property(x => x.Key).HasColumnName("activity_id").UseIdentityByDefaultColumn();
+            activity.Property(x => x.OwnerId).HasColumnName("owner_id");
+            activity.Property(x => x.Id).HasColumnName("client_activity_id");
+            activity.Property(x => x.StartedAt).HasColumnName("started_at");
+            activity.Property(x => x.DurationMs).HasColumnName("duration_ms");
+            activity.HasMany(x => x.Points).WithOne().HasForeignKey(x => x.ActivityId);
+        });
+        builder.Entity<ActivityPoint>(point =>
+        {
+            point.ToTable("activity_points", table => table.ExcludeFromMigrations());
+            point.HasKey(x => new { x.ActivityId, x.SampleIndex });
+            point.Property(x => x.ActivityId).HasColumnName("activity_id");
+            point.Property(x => x.SampleIndex).HasColumnName("sample_index");
+            point.Property(x => x.ElapsedMs).HasColumnName("elapsed_ms");
+            point.Property(x => x.Position).HasColumnName("position").HasColumnType("geometry(Point,4326)");
+        });
+    }
+
 }

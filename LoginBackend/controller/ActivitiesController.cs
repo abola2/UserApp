@@ -1,0 +1,111 @@
+using System.Security.Claims;
+using System.Text.Json.Serialization;
+using LoginBackend.model;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using NetTopologySuite.Geometries;
+using Npgsql;
+
+namespace LoginBackend.controller;
+
+[ApiController]
+[Authorize]
+[Route("api/activities")]
+public sealed class ActivitiesController(UserDatabase database, IOptions<ActivityUploadLimits> limits) : ControllerBase
+{
+    private string OwnerId => User.FindFirstValue(ClaimTypes.NameIdentifier)!;
+
+    [HttpPost]
+    [TypeFilter(typeof(ActivityUploadSizeFilter))]
+    public async Task<ActionResult<ActivitySummary>> Save(SaveActivity request, CancellationToken cancellationToken)
+    {
+        var maxPoints = limits.Value.MaxPoints;
+        if (request.Id == Guid.Empty || request.StartedAt == default || request.DurationMs <= 0
+            || request.Points is not { Count: >= 2 } || request.Points.Count > maxPoints)
+        {
+            return BadRequest($"Provide an ID, start time, positive duration and 2–{maxPoints} points.");
+        }
+
+        var activity = new Activity
+        {
+            OwnerId = OwnerId,
+            Id = request.Id,
+            StartedAt = request.StartedAt.ToUniversalTime(),
+            DurationMs = request.DurationMs
+        };
+        long previous = 0;
+        foreach (var sample in request.Points)
+        {
+            if (sample is null || !double.IsFinite(sample.Lat) || sample.Lat is < -90 or > 90
+                || !double.IsFinite(sample.Lon) || sample.Lon is < -180 or > 180
+                || sample.ElapsedMs < previous || sample.ElapsedMs > activity.DurationMs)
+            {
+                return BadRequest("Points must have valid coordinates and nondecreasing times within the activity.");
+            }
+
+            activity.Points.Add(new ActivityPoint
+            {
+                SampleIndex = activity.Points.Count,
+                ElapsedMs = sample.ElapsedMs,
+                Position = new Point(sample.Lon, sample.Lat) { SRID = 4326 }
+            });
+            previous = sample.ElapsedMs;
+        }
+
+        database.Activities.Add(activity);
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "activities_owner_client_id_key" })
+        {
+            // A retry never overwrites the original upload, even if requests arrive together.
+            var existing = await Summaries(OwnedActivities().Where(x => x.Id == request.Id))
+                .SingleAsync(cancellationToken);
+            return Ok(existing);
+        }
+        return CreatedAtAction(nameof(Get), new { id = activity.Id },
+            new ActivitySummary(activity.Id, activity.StartedAt, activity.DurationMs));
+    }
+
+    [HttpGet]
+    public async Task<ActionResult<List<ActivitySummary>>> List(
+        CancellationToken cancellationToken, int offset = 0, int limit = 50)
+    {
+        if (offset < 0 || limit is < 1 or > 100)
+            return BadRequest("Offset must be nonnegative and limit must be between 1 and 100.");
+
+        var page = OwnedActivities().OrderByDescending(x => x.StartedAt).ThenBy(x => x.Id)
+            .Skip(offset).Take(limit);
+        return await Summaries(page).ToListAsync(cancellationToken);
+    }
+
+    [HttpGet("{id:guid}")]
+    public async Task<ActionResult<ActivityDetail>> Get(Guid id, CancellationToken cancellationToken)
+    {
+        var activity = await OwnedActivities().Include(x => x.Points.OrderBy(p => p.SampleIndex))
+            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        if (activity is null)
+            return NotFound();
+
+        return new ActivityDetail(activity.Id, activity.StartedAt, activity.DurationMs,
+            activity.Points.Select(p => new TimedPoint(p.Position.Y, p.Position.X, p.ElapsedMs)).ToArray());
+    }
+
+    private IQueryable<Activity> OwnedActivities() =>
+        database.Activities.AsNoTracking().Where(x => x.OwnerId == OwnerId);
+
+    private static IQueryable<ActivitySummary> Summaries(IQueryable<Activity> activities) =>
+        activities.Select(x => new ActivitySummary(x.Id, x.StartedAt, x.DurationMs));
+}
+
+public sealed record SaveActivity(Guid Id, DateTimeOffset StartedAt, long DurationMs, List<TimedPoint?>? Points);
+public sealed record TimedPoint(
+    [property: JsonRequired] double Lat,
+    [property: JsonRequired] double Lon,
+    [property: JsonRequired] long ElapsedMs);
+public sealed record ActivitySummary(Guid Id, DateTimeOffset StartedAt, long DurationMs);
+public sealed record ActivityDetail(Guid Id, DateTimeOffset StartedAt, long DurationMs, TimedPoint[] Points);
