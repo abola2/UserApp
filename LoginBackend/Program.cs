@@ -14,113 +14,121 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
-WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
-builder.Services.AddControllers();
-builder.Services.AddRequestDecompression(options =>
+Program.BuildApplication(new WebApplicationOptions { Args = args }).Run();
+
+public partial class Program
 {
-    options.DecompressionProviders.Remove("br");
-    options.DecompressionProviders.Remove("deflate");
-});
-builder.Services.AddResponseCompression(options =>
-{
-    options.EnableForHttps = true;
-    options.Providers.Add<GzipCompressionProvider>();
-});
-builder.Services.AddOptions<ActivityUploadLimits>()
-    .BindConfiguration(ActivityUploadLimits.Section)
-    .Validate(limits => limits.MaxPoints >= 2 && limits.MaxRequestBytes > 0,
-        "ActivityUpload requires MaxPoints >= 2 and a positive MaxRequestBytes.")
-    .ValidateOnStart();
-builder.Services.AddScoped<UserService>(); 
-builder.Services.AddAuthentication(SessionAuthenticationHandler.SchemeName)
-    .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, _ => { });
-builder.Services.AddAuthorization();
-
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-    ?? throw new InvalidOperationException("Set ConnectionStrings__DefaultConnection to a PostgreSQL connection string.");
-
-builder.Services.AddDbContext<UserDatabase>(options =>
-    options.UseNpgsql(connectionString, postgres => postgres.UseNetTopologySuite()));
-
-builder.Services.AddRateLimiter(options =>
-{
-    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
-        RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-            factory: partition => new FixedWindowRateLimiterOptions
-            {
-                AutoReplenishment = true,
-                PermitLimit = 100,
-                QueueLimit = 0,
-                Window = TimeSpan.FromMinutes(1)
-            }));
-
-    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddPolicy("login", context => RateLimitPartition.GetFixedWindowLimiter(
-        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = 10,
-            Window = TimeSpan.FromMinutes(1)
-        }));
-});
-
-var app = builder.Build();
-
-app.UseRateLimiter();
-app.UseAuthentication();
-app.UseAuthorization();
-app.UseWhen(context => context.GetEndpoint()?.Metadata.GetMetadata<ActivityUploadAttribute>() is not null,
-    upload =>
+    public static WebApplication BuildApplication(WebApplicationOptions options,
+        Action<WebApplicationBuilder>? configure = null)
     {
-        upload.Use(async (context, next) =>
+        var builder = WebApplication.CreateBuilder(options);
+        configure?.Invoke(builder);
+        builder.Services.AddControllers();
+        builder.Services.AddRequestDecompression(options =>
         {
-            if (context.Request.Headers.TryGetValue("Content-Encoding", out var encoding)
-                && !string.Equals(encoding.ToString().Trim(), "gzip", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(encoding.ToString().Trim(), "identity", StringComparison.OrdinalIgnoreCase))
-            {
-                context.Response.StatusCode = StatusCodes.Status415UnsupportedMediaType;
-                context.Response.Headers["Accept-Encoding"] = "gzip";
-                return;
-            }
-
-            // Decompression captures this limit before MVC reads the JSON body.
-            var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
-            if (feature is { IsReadOnly: false })
-                feature.MaxRequestBodySize = context.RequestServices.GetRequiredService<IOptions<ActivityUploadLimits>>()
-                    .Value.MaxRequestBytes;
-
-            try
-            {
-                await next(context);
-            }
-            catch (InvalidDataException) when (!context.Response.HasStarted)
-            {
-                context.Response.StatusCode = StatusCodes.Status400BadRequest;
-            }
+            options.DecompressionProviders.Remove("br");
+            options.DecompressionProviders.Remove("deflate");
         });
-        upload.UseRequestDecompression();
-    });
-// Only compress activity reads, not responses containing authentication tokens.
-app.UseWhen(context => HttpMethods.IsGet(context.Request.Method)
-    && context.Request.Path.StartsWithSegments("/api/activities"),
-    download => download.UseResponseCompression());
-app.MapControllers();
+        builder.Services.AddResponseCompression(options =>
+        {
+            options.EnableForHttps = true;
+            options.Providers.Add<GzipCompressionProvider>();
+        });
+        builder.Services.AddOptions<ActivityUploadLimits>()
+            .BindConfiguration(ActivityUploadLimits.Section)
+            .Validate(limits => limits.MaxPoints >= 2 && limits.MaxRequestBytes > 0,
+                "ActivityUpload requires MaxPoints >= 2 and a positive MaxRequestBytes.")
+            .ValidateOnStart();
+        builder.Services.AddScoped<UserService>();
+        builder.Services.AddAuthentication(SessionAuthenticationHandler.SchemeName)
+            .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, _ => { });
+        builder.Services.AddAuthorization();
 
-using (var scope = app.Services.CreateScope())
-{
-    var db = scope.ServiceProvider.GetRequiredService<UserDatabase>();
-    db.Database.EnsureCreated();
-    // EnsureCreated does not update databases provisioned by earlier releases.
-    db.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_Users_Name" ON "Users" ("Name");""");
-    // Legacy plaintext tokens had a user ID prefix followed by a colon.
-    db.Database.ExecuteSqlRaw("""DELETE FROM "SessionToken" WHERE strpos("Token", ':') > 0;""");
-    ActivitySchema.EnsureCreated(db);
+        var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+            ?? throw new InvalidOperationException("Set ConnectionStrings__DefaultConnection to a PostgreSQL connection string.");
+
+        builder.Services.AddDbContext<UserDatabase>(options =>
+            options.UseNpgsql(connectionString, postgres => postgres.UseNetTopologySuite()));
+
+        builder.Services.AddRateLimiter(options =>
+        {
+            options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                    factory: partition => new FixedWindowRateLimiterOptions
+                    {
+                        AutoReplenishment = true,
+                        PermitLimit = 100,
+                        QueueLimit = 0,
+                        Window = TimeSpan.FromMinutes(1)
+                    }));
+
+            options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            options.AddPolicy("login", context => RateLimitPartition.GetFixedWindowLimiter(
+                context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = 10,
+                    Window = TimeSpan.FromMinutes(1)
+                }));
+        });
+
+        var app = builder.Build();
+
+        app.UseRateLimiter();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.UseWhen(context => context.GetEndpoint()?.Metadata.GetMetadata<ActivityUploadAttribute>() is not null,
+            upload =>
+            {
+                upload.Use(async (context, next) =>
+                {
+                    if (context.Request.Headers.TryGetValue("Content-Encoding", out var encoding)
+                        && !string.Equals(encoding.ToString().Trim(), "gzip", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(encoding.ToString().Trim(), "identity", StringComparison.OrdinalIgnoreCase))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status415UnsupportedMediaType;
+                        context.Response.Headers["Accept-Encoding"] = "gzip";
+                        return;
+                    }
+
+                    // Decompression captures this limit before MVC reads the JSON body.
+                    var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+                    if (feature is { IsReadOnly: false })
+                        feature.MaxRequestBodySize = context.RequestServices.GetRequiredService<IOptions<ActivityUploadLimits>>()
+                            .Value.MaxRequestBytes;
+
+                    try
+                    {
+                        await next(context);
+                    }
+                    catch (InvalidDataException) when (!context.Response.HasStarted)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    }
+                });
+                upload.UseRequestDecompression();
+            });
+        // Only compress activity reads, not responses containing authentication tokens.
+        app.UseWhen(context => HttpMethods.IsGet(context.Request.Method)
+            && context.Request.Path.StartsWithSegments("/api/activities"),
+            download => download.UseResponseCompression());
+        app.MapControllers();
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<UserDatabase>();
+            db.Database.EnsureCreated();
+            // EnsureCreated does not update databases provisioned by earlier releases.
+            db.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_Users_Name" ON "Users" ("Name");""");
+            // Legacy plaintext tokens had a user ID prefix followed by a colon.
+            db.Database.ExecuteSqlRaw("""DELETE FROM "SessionToken" WHERE strpos("Token", ':') > 0;""");
+            ActivitySchema.EnsureCreated(db);
+        }
+
+        return app;
+    }
 }
-
-
-app.Run();
-
 
 
 
