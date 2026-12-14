@@ -6,13 +6,26 @@ using LoginBackend.Utils;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 builder.Services.AddControllers();
+builder.Services.AddRequestDecompression(options =>
+{
+    options.DecompressionProviders.Remove("br");
+    options.DecompressionProviders.Remove("deflate");
+});
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<GzipCompressionProvider>();
+});
 builder.Services.AddOptions<ActivityUploadLimits>()
     .BindConfiguration(ActivityUploadLimits.Section)
     .Validate(limits => limits.MaxPoints >= 2 && limits.MaxRequestBytes > 0,
@@ -57,6 +70,41 @@ var app = builder.Build();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseWhen(context => context.GetEndpoint()?.Metadata.GetMetadata<ActivityUploadAttribute>() is not null,
+    upload =>
+    {
+        upload.Use(async (context, next) =>
+        {
+            if (context.Request.Headers.TryGetValue("Content-Encoding", out var encoding)
+                && !string.Equals(encoding.ToString().Trim(), "gzip", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(encoding.ToString().Trim(), "identity", StringComparison.OrdinalIgnoreCase))
+            {
+                context.Response.StatusCode = StatusCodes.Status415UnsupportedMediaType;
+                context.Response.Headers["Accept-Encoding"] = "gzip";
+                return;
+            }
+
+            // Decompression captures this limit before MVC reads the JSON body.
+            var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if (feature is { IsReadOnly: false })
+                feature.MaxRequestBodySize = context.RequestServices.GetRequiredService<IOptions<ActivityUploadLimits>>()
+                    .Value.MaxRequestBytes;
+
+            try
+            {
+                await next(context);
+            }
+            catch (InvalidDataException) when (!context.Response.HasStarted)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            }
+        });
+        upload.UseRequestDecompression();
+    });
+// Only compress activity reads, not responses containing authentication tokens.
+app.UseWhen(context => HttpMethods.IsGet(context.Request.Method)
+    && context.Request.Path.StartsWithSegments("/api/activities"),
+    download => download.UseResponseCompression());
 app.MapControllers();
 
 using (var scope = app.Services.CreateScope())

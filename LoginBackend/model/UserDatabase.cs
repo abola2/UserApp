@@ -24,6 +24,7 @@ public class UserDatabase : DbContext
             activity.Property(x => x.Id).HasColumnName("client_activity_id");
             activity.Property(x => x.StartedAt).HasColumnName("started_at");
             activity.Property(x => x.DurationMs).HasColumnName("duration_ms");
+            activity.Property(x => x.MetadataJson).HasColumnName("metadata").HasColumnType("jsonb");
             activity.HasMany(x => x.Points).WithOne().HasForeignKey(x => x.ActivityId);
         });
         builder.Entity<ActivityPoint>(point =>
