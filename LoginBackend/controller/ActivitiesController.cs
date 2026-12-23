@@ -125,12 +125,16 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
             .ExecuteDeleteAsync(cancellationToken);
         if (deleted > 0)
         {
-            await database.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO activity_deletions (owner_id, client_activity_id, deleted_at)
-                VALUES ({OwnerId}, {id}, {DateTimeOffset.UtcNow})
-                ON CONFLICT (owner_id, client_activity_id)
-                DO UPDATE SET deleted_at = EXCLUDED.deleted_at
-                """, cancellationToken);
+            await database.ActivityDeletions
+                .Where(x => x.OwnerId == OwnerId && x.Id == id)
+                .ExecuteDeleteAsync(cancellationToken);
+            database.ActivityDeletions.Add(new ActivityDeletion
+            {
+                OwnerId = OwnerId,
+                Id = id,
+                DeletedAt = DateTimeOffset.UtcNow
+            });
+            await database.SaveChangesAsync(cancellationToken);
         }
 
         await transaction.CommitAsync(cancellationToken);
