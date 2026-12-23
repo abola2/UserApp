@@ -40,6 +40,7 @@ public partial class Program
                 "ActivityUpload requires MaxPoints >= 2 and a positive MaxRequestBytes.")
             .ValidateOnStart();
         builder.Services.AddScoped<UserService>();
+        builder.Services.AddScoped<ActivityService>();
         builder.Services.AddAuthentication(SessionAuthenticationHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, _ => { });
         builder.Services.AddAuthorization();
