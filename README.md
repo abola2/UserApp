@@ -12,8 +12,18 @@ export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 docker compose up --build
 ```
 
-The API is available at `http://localhost:8080`. `docker compose down` stops
-the stack without deleting the PostgreSQL data volume.
+The API is available at `http://localhost:8080` (override the host port with
+`API_PORT`). `docker compose down` stops the stack without deleting the
+PostgreSQL data volume.
+
+### Deployment configuration
+
+- `Accounts__AllowRegistration` (default `true`): set to `false` to disable
+  `POST /api/register` (`403 Forbidden`) after creating your accounts on a
+  self-hosted instance.
+- `RateLimiting__GlobalPermitLimit` / `RateLimiting__GlobalWindow` (defaults
+  `100` per `00:01:00`) and `RateLimiting__LoginPermitLimit` /
+  `RateLimiting__LoginWindow` (defaults `10` per `00:01:00`).
 
 When running the API outside Compose, set `ConnectionStrings__DefaultConnection`
 to a PostgreSQL connection string for a reachable database. The API initializes
