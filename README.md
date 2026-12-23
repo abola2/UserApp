@@ -19,6 +19,20 @@ When running the API outside Compose, set `ConnectionStrings__DefaultConnection`
 to a PostgreSQL connection string for a reachable database. The API initializes
 the schema on first startup. Existing SQLite data is not imported automatically.
 
+### Deploying behind a reverse proxy
+
+The API runs `UseForwardedHeaders()` before rate limiting (`X-Forwarded-For` and
+`X-Forwarded-Proto`), trusting loopback (`127.0.0.1`, `::1`) by default with
+`ForwardLimit = 1`. When running inside Docker behind a host reverse proxy
+(Caddy, Nginx, Traefik), add your Docker bridge subnet or proxy IP so rate
+limiting partitions by real client IP without allowing header spoofing:
+
+```sh
+ForwardedHeaders__KnownNetworks__0=172.16.0.0/12
+# or specific proxy IP(s):
+# ForwardedHeaders__KnownProxies__0=172.18.0.1
+```
+
 ## Accounts and sessions
 
 - `POST /api/register` accepts `name` and `password`, and returns `201` with

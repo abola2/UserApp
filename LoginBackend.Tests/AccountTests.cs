@@ -132,6 +132,41 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
     }
 
+    [Fact]
+    public async Task ForwardedHeadersPartitionRateLimitsForTrustedProxyAndIgnoreUntrustedSpoofing()
+    {
+        var server = _app.GetTestServer();
+        var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { name = _name, password = Password }));
+
+        async Task<int> PostLoginFrom(IPAddress remoteIp, string forwardedFor)
+        {
+            var context = await server.SendAsync(ctx =>
+            {
+                ctx.Connection.RemoteIpAddress = remoteIp;
+                ctx.Request.Method = "POST";
+                ctx.Request.Path = LoginPath;
+                ctx.Request.ContentType = "application/json";
+                ctx.Request.Headers["X-Forwarded-For"] = forwardedFor;
+                ctx.Request.Body = new MemoryStream(body);
+            });
+            return context.Response.StatusCode;
+        }
+
+        // Loopback is a trusted proxy by default: client A is rate-limited without blocking client B.
+        for (var attempt = 0; attempt < 10; attempt++)
+            Assert.Equal(401, await PostLoginFrom(IPAddress.Loopback, "203.0.113.10"));
+
+        Assert.Equal(429, await PostLoginFrom(IPAddress.Loopback, "203.0.113.10"));
+        Assert.Equal(401, await PostLoginFrom(IPAddress.Loopback, "203.0.113.20"));
+
+        // An untrusted remote IP cannot spoof X-Forwarded-For to bypass the rate limit.
+        var untrusted = IPAddress.Parse("198.51.100.5");
+        for (var attempt = 0; attempt < 10; attempt++)
+            Assert.Equal(401, await PostLoginFrom(untrusted, $"203.0.113.{100 + attempt}"));
+
+        Assert.Equal(429, await PostLoginFrom(untrusted, "203.0.113.200"));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("Basic dGVzdA==")]
