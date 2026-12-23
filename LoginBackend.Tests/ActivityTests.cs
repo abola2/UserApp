@@ -45,7 +45,9 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         using var list = await Send(HttpMethod.Get, Path, token);
         using var detail = await Send(HttpMethod.Get, $"{Path}/{activity.Id}", token);
         using var delete = await Send(HttpMethod.Delete, $"{Path}/{activity.Id}", token);
-        foreach (var response in new[] { upload, list, detail, delete })
+        using var patch = await Send(HttpMethod.Patch, $"{Path}/{activity.Id}", token,
+            JsonContent.Create(new { archived = true }));
+        foreach (var response in new[] { upload, list, detail, delete, patch })
         {
             Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
             Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
@@ -167,6 +169,50 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         Assert.Equal(new[] { Summary(first), Summary(second), Summary(oldest) }, await Read<ActivitySummary[]>(Path, token));
         Assert.Equal(Summary(second), Assert.Single(await Read<ActivitySummary[]>($"{Path}?offset=1&limit=1", token)));
         Assert.Empty(await Read<ActivitySummary[]>($"{Path}?offset=3&limit=1", token));
+    }
+
+    [Fact]
+    public async Task ArchiveAndRestorePersistsFlagFiltersHistoryAndPreservesRoute()
+    {
+        var token = await CreateSession();
+        var other = await CreateSession();
+        var keep = NewActivity();
+        var archive = NewActivity() with { StartedAt = keep.StartedAt.AddDays(-1) };
+        await Upload(keep, token);
+        await Upload(archive, token);
+        await Upload(archive, other);
+
+        async Task<ActivitySummary> SetArchived(string session, Guid id, bool archived)
+        {
+            using var response = await Send(HttpMethod.Patch, $"{Path}/{id}", session,
+                JsonContent.Create(new { archived }));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return Assert.IsType<ActivitySummary>(await response.Content.ReadFromJsonAsync<ActivitySummary>());
+        }
+
+        Assert.Equal(Summary(archive) with { Archived = true }, await SetArchived(token, archive.Id, true));
+        Assert.Equal(Summary(keep), Assert.Single(await Read<ActivitySummary[]>($"{Path}?archived=false", token)));
+        Assert.Equal(Summary(archive) with { Archived = true },
+            Assert.Single(await Read<ActivitySummary[]>($"{Path}?archived=true", token)));
+        Assert.Equal(new[] { Summary(keep), Summary(archive) with { Archived = true } },
+            await Read<ActivitySummary[]>(Path, token));
+
+        var detail = await Read<ActivityDetail>($"{Path}/{archive.Id}", token);
+        Assert.True(detail.Archived);
+        Assert.Equal(archive.Points!.ToArray(), detail.Points);
+        // Another account's activity with the same client ID is unaffected.
+        Assert.False((await Read<ActivityDetail>($"{Path}/{archive.Id}", other)).Archived);
+
+        Assert.Equal(Summary(archive), await SetArchived(token, archive.Id, false));
+        Assert.Empty(await Read<ActivitySummary[]>($"{Path}?archived=true", token));
+        Assert.Equal(2, (await Read<ActivitySummary[]>($"{Path}?archived=false", token)).Length);
+
+        using var missing = await Send(HttpMethod.Patch, $"{Path}/{Guid.NewGuid()}", token,
+            JsonContent.Create(new { archived = true }));
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        using var invalid = await Send(HttpMethod.Patch, $"{Path}/{keep.Id}", token,
+            JsonContent.Create(new { }));
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
     }
 
     [Theory]

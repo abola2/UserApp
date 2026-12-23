@@ -91,12 +91,15 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
 
     [HttpGet]
     public async Task<ActionResult<List<ActivitySummary>>> List(
-        CancellationToken cancellationToken, int offset = 0, int limit = 50)
+        CancellationToken cancellationToken, int offset = 0, int limit = 50, bool? archived = null)
     {
         if (offset < 0 || limit is < 1 or > 100)
             return BadRequest("Offset must be nonnegative and limit must be between 1 and 100.");
 
-        var page = OwnedActivities().OrderByDescending(x => x.StartedAt).ThenBy(x => x.Id)
+        var owned = OwnedActivities();
+        if (archived is { } wanted)
+            owned = owned.Where(x => x.Archived == wanted);
+        var page = owned.OrderByDescending(x => x.StartedAt).ThenBy(x => x.Id)
             .Skip(offset).Take(limit);
         return await Summaries(page).ToListAsync(cancellationToken);
     }
@@ -113,7 +116,19 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
         var activeDurationMs = activity.DurationMs - pauses.Sum(p => p.EndElapsedMs - p.StartElapsedMs);
         return new ActivityDetail(activity.Id, activity.StartedAt, activity.DurationMs,
             activity.Points.Select(p => new TimedPoint(p.Position.Y, p.Position.X, p.ElapsedMs)).ToArray(),
-            pauses, activeDurationMs);
+            pauses, activeDurationMs, activity.Archived);
+    }
+
+    [HttpPatch("{id:guid}")]
+    public async Task<ActionResult<ActivitySummary>> Update(
+        Guid id, UpdateActivity request, CancellationToken cancellationToken)
+    {
+        var updated = await database.Activities.Where(x => x.OwnerId == OwnerId && x.Id == id)
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.Archived, request.Archived), cancellationToken);
+        if (updated == 0)
+            return NotFound();
+
+        return await Summaries(OwnedActivities().Where(x => x.Id == id)).SingleAsync(cancellationToken);
     }
 
     [HttpDelete("{id:guid}")]
@@ -145,7 +160,7 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
         database.Activities.AsNoTracking().Where(x => x.OwnerId == OwnerId);
 
     private static IQueryable<ActivitySummary> Summaries(IQueryable<Activity> activities) =>
-        activities.Select(x => new ActivitySummary(x.Id, x.StartedAt, x.DurationMs));
+        activities.Select(x => new ActivitySummary(x.Id, x.StartedAt, x.DurationMs, x.Archived));
 }
 
 public sealed record SaveActivity(Guid Id, DateTimeOffset StartedAt, long DurationMs, List<TimedPoint?>? Points,
@@ -154,6 +169,7 @@ public sealed record TimedPoint(
     [property: JsonRequired] double Lat,
     [property: JsonRequired] double Lon,
     [property: JsonRequired] long ElapsedMs);
-public sealed record ActivitySummary(Guid Id, DateTimeOffset StartedAt, long DurationMs);
+public sealed record ActivitySummary(Guid Id, DateTimeOffset StartedAt, long DurationMs, bool Archived = false);
+public sealed record UpdateActivity([property: JsonRequired] bool Archived);
 public sealed record ActivityDetail(Guid Id, DateTimeOffset StartedAt, long DurationMs, TimedPoint[] Points,
-    PauseInterval[] Pauses, long ActiveDurationMs);
+    PauseInterval[] Pauses, long ActiveDurationMs, bool Archived = false);

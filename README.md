@@ -56,8 +56,12 @@ All activity endpoints require `Authorization: Bearer <token>`:
 - `POST /api/activities` saves one completed activity and returns `201` with its summary
   and a detail URL. Retrying the same ID under the same account returns `200`
   with the original summary and does not overwrite the route.
-- `GET /api/activities?offset=0&limit=50` lists the account's summaries, newest first,
-  without GPS points. The maximum limit is 100.
+- `GET /api/activities?offset=0&limit=50&archived=false` lists the account's summaries, newest first,
+  without GPS points. The maximum limit is 100. Omit `archived` to list both
+  active and archived activities; every summary and detail includes `archived`.
+- `PATCH /api/activities/{id}` with `{ "archived": true }` archives an activity
+  (or `false` restores it) without deleting its route and returns the updated
+  summary. A missing activity or one owned by another account returns `404`.
 - `GET /api/activities/{id}` returns the summary and ordered timed points. A
   missing activity or one owned by another account returns `404`.
 - `DELETE /api/activities/{id}` deletes the caller's activity and GPS points,
