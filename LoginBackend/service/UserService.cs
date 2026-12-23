@@ -46,8 +46,7 @@ public class UserService(UserDatabase database)
         var now = DateTimeOffset.UtcNow;
         return database.Users.Where(user => user.SessionToken != null
             && user.SessionToken.TokenHash == tokenHash
-            && user.SessionToken.ExpirationDate > now
-            && user.Uuid != null)
+            && user.SessionToken.ExpirationDate > now)
             .Select(user => new AccountIdentity(user.Uuid!, user.Name))
             .FirstOrDefaultAsync(cancellationToken);
     }
