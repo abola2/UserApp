@@ -60,6 +60,9 @@ All activity endpoints require `Authorization: Bearer <token>`:
   without GPS points. The maximum limit is 100.
 - `GET /api/activities/{id}` returns the summary and ordered timed points. A
   missing activity or one owned by another account returns `404`.
+- `DELETE /api/activities/{id}` deletes the caller's activity and GPS points,
+  records a deletion tombstone for sync reconciliation, and returns `204`
+  idempotently.
 
 ```json
 {

@@ -20,3 +20,10 @@ public sealed class ActivityPoint
     public long ElapsedMs { get; init; }
     public required Point Position { get; init; }
 }
+
+public sealed class ActivityDeletion
+{
+    public required string OwnerId { get; init; }
+    public Guid Id { get; init; }
+    public DateTimeOffset DeletedAt { get; init; }
+}

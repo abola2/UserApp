@@ -7,6 +7,8 @@ using LoginBackend.controller;
 using LoginBackend.model;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace LoginBackend.Tests;
@@ -42,7 +44,8 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         using var upload = await Send(HttpMethod.Post, Path, token, JsonContent.Create(activity));
         using var list = await Send(HttpMethod.Get, Path, token);
         using var detail = await Send(HttpMethod.Get, $"{Path}/{activity.Id}", token);
-        foreach (var response in new[] { upload, list, detail })
+        using var delete = await Send(HttpMethod.Delete, $"{Path}/{activity.Id}", token);
+        foreach (var response in new[] { upload, list, detail, delete })
         {
             Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
             Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
@@ -116,6 +119,38 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         Assert.Equal(Summary(activity), Assert.Single(await Read<ActivitySummary[]>(Path, owner)));
         Assert.Equal(Summary(otherActivity), Assert.Single(await Read<ActivitySummary[]>(Path, other)));
         Assert.Equal(otherActivity.StartedAt, (await Read<ActivityDetail>($"{Path}/{activity.Id}", other)).StartedAt);
+    }
+
+    [Fact]
+    public async Task DeleteRemovesActivityAndPointsIsIdempotentAndIsolated()
+    {
+        var owner = await CreateSession();
+        var other = await CreateSession();
+        var activity = NewActivity();
+        await Upload(activity, owner);
+        await Upload(activity, other);
+
+        using (var deleted = await Send(HttpMethod.Delete, $"{Path}/{activity.Id}", owner))
+            Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        using (var missing = await Send(HttpMethod.Get, $"{Path}/{activity.Id}", owner))
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Empty(await Read<ActivitySummary[]>(Path, owner));
+
+        using (var retry = await Send(HttpMethod.Delete, $"{Path}/{activity.Id}", owner))
+            Assert.Equal(HttpStatusCode.NoContent, retry.StatusCode);
+        var unknownId = Guid.NewGuid();
+        using (var unknown = await Send(HttpMethod.Delete, $"{Path}/{unknownId}", owner))
+            Assert.Equal(HttpStatusCode.NoContent, unknown.StatusCode);
+
+        Assert.Equal(Summary(activity), Assert.Single(await Read<ActivitySummary[]>(Path, other)));
+        Assert.Equal(activity.Points!.ToArray(), (await Read<ActivityDetail>($"{Path}/{activity.Id}", other)).Points);
+
+        await using var scope = _app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<UserDatabase>();
+        var tombstone = Assert.Single(await db.ActivityDeletions.AsNoTracking()
+            .Where(x => x.Id == activity.Id || x.Id == unknownId).ToListAsync());
+        Assert.Equal(activity.Id, tombstone.Id);
+        Assert.Equal(1, await db.Activities.AsNoTracking().CountAsync(x => x.Id == activity.Id));
     }
 
     [Fact]

@@ -13,6 +13,8 @@ public class UserDatabase : DbContext
 
     public DbSet<Activity> Activities => Set<Activity>();
 
+    public DbSet<ActivityDeletion> ActivityDeletions => Set<ActivityDeletion>();
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         builder.Entity<Activity>(activity =>
@@ -35,6 +37,14 @@ public class UserDatabase : DbContext
             point.Property(x => x.SampleIndex).HasColumnName("sample_index");
             point.Property(x => x.ElapsedMs).HasColumnName("elapsed_ms");
             point.Property(x => x.Position).HasColumnName("position").HasColumnType("geometry(Point,4326)");
+        });
+        builder.Entity<ActivityDeletion>(deletion =>
+        {
+            deletion.ToTable("activity_deletions", table => table.ExcludeFromMigrations());
+            deletion.HasKey(x => new { x.OwnerId, x.Id });
+            deletion.Property(x => x.OwnerId).HasColumnName("owner_id");
+            deletion.Property(x => x.Id).HasColumnName("client_activity_id");
+            deletion.Property(x => x.DeletedAt).HasColumnName("deleted_at");
         });
     }
 

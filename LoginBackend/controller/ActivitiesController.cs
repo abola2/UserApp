@@ -82,6 +82,9 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
                 .SingleAsync(cancellationToken);
             return Ok(existing);
         }
+        await database.ActivityDeletions
+            .Where(x => x.OwnerId == OwnerId && x.Id == activity.Id)
+            .ExecuteDeleteAsync(cancellationToken);
         return CreatedAtAction(nameof(Get), new { id = activity.Id },
             new ActivitySummary(activity.Id, activity.StartedAt, activity.DurationMs));
     }
@@ -111,6 +114,27 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
         return new ActivityDetail(activity.Id, activity.StartedAt, activity.DurationMs,
             activity.Points.Select(p => new TimedPoint(p.Position.Y, p.Position.X, p.ElapsedMs)).ToArray(),
             pauses, activeDurationMs);
+    }
+
+    [HttpDelete("{id:guid}")]
+    public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
+    {
+        await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
+        var deleted = await database.Activities
+            .Where(x => x.OwnerId == OwnerId && x.Id == id)
+            .ExecuteDeleteAsync(cancellationToken);
+        if (deleted > 0)
+        {
+            await database.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO activity_deletions (owner_id, client_activity_id, deleted_at)
+                VALUES ({OwnerId}, {id}, {DateTimeOffset.UtcNow})
+                ON CONFLICT (owner_id, client_activity_id)
+                DO UPDATE SET deleted_at = EXCLUDED.deleted_at
+                """, cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return NoContent();
     }
 
     private IQueryable<Activity> OwnedActivities() =>

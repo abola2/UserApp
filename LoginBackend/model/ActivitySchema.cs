@@ -24,5 +24,11 @@ internal static class ActivitySchema
             position geometry(Point, 4326) NOT NULL,
             PRIMARY KEY (activity_id, sample_index)
         );
+        CREATE TABLE IF NOT EXISTS activity_deletions (
+            owner_id text NOT NULL REFERENCES "Users" ("Uuid") ON DELETE CASCADE,
+            client_activity_id uuid NOT NULL,
+            deleted_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (owner_id, client_activity_id)
+        );
         """);
 }
