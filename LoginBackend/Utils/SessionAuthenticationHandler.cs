@@ -26,14 +26,15 @@ public sealed class SessionAuthenticationHandler(
         }
 
         var hash = SessionUtil.HashToken(header.Parameter);
-        var userId = await users.FindSessionUserId(hash, Context.RequestAborted);
-        if (userId is null)
+        var account = await users.FindSessionIdentity(hash, Context.RequestAborted);
+        if (account is null)
         {
             return AuthenticateResult.Fail("Invalid or expired session.");
         }
 
         var identity = new ClaimsIdentity([
-            new Claim(ClaimTypes.NameIdentifier, userId),
+            new Claim(ClaimTypes.NameIdentifier, account.Id),
+            new Claim(ClaimTypes.Name, account.Name),
             new Claim(TokenHashClaim, hash)
         ], SchemeName);
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName));

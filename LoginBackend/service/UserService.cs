@@ -41,13 +41,14 @@ public class UserService(UserDatabase database)
         return token;
     }
 
-    public Task<string?> FindSessionUserId(string tokenHash, CancellationToken cancellationToken)
+    public Task<AccountIdentity?> FindSessionIdentity(string tokenHash, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
         return database.Users.Where(user => user.SessionToken != null
             && user.SessionToken.TokenHash == tokenHash
-            && user.SessionToken.ExpirationDate > now)
-            .Select(user => user.Uuid)
+            && user.SessionToken.ExpirationDate > now
+            && user.Uuid != null)
+            .Select(user => new AccountIdentity(user.Uuid!, user.Name))
             .FirstOrDefaultAsync(cancellationToken);
     }
 

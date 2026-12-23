@@ -20,6 +20,7 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
     private const string LoginPath = "/api/login/user";
     private const string HelloPath = "/api/login/hello";
     private const string LogoutPath = "/api/login/logout";
+    private const string MePath = "/api/me";
     private const string Password = "an account test password";
 
     // xUnit creates a fresh host (and rate limiter) for each test.
@@ -122,9 +123,14 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
     [InlineData("Bearer unknown-token")]
     public async Task ProtectedRoutesChallengeWithoutAValidBearerToken(string? authorization)
     {
-        foreach (var path in new[] { HelloPath, LogoutPath })
+        foreach (var (method, path) in new[]
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, path);
+            (HttpMethod.Post, HelloPath),
+            (HttpMethod.Post, LogoutPath),
+            (HttpMethod.Get, MePath)
+        })
+        {
+            using var request = new HttpRequestMessage(method, path);
             if (authorization is not null)
                 request.Headers.Authorization = AuthenticationHeaderValue.Parse(authorization);
             using var response = await _client.SendAsync(request);
@@ -210,6 +216,59 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
         await db.SaveChangesAsync();
         await AssertSessionStatus(HelloPath, token, HttpStatusCode.Unauthorized);
         await AssertSessionStatus(LogoutPath, token, HttpStatusCode.Unauthorized);
+        using var expiredMe = await SendAuthenticated(HttpMethod.Get, MePath, token);
+        Assert.Equal(HttpStatusCode.Unauthorized, expiredMe.StatusCode);
+    }
+
+    [Fact]
+    public async Task MeReturnsStableIdentityForAuthenticatedAccount()
+    {
+        using var registerResponse = await PostCredentials(RegisterPath, _name, Password);
+        Assert.Equal(HttpStatusCode.Created, registerResponse.StatusCode);
+        var registered = await registerResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var registeredId = registered.GetProperty("id").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(registeredId));
+
+        var firstToken = await Login();
+        using (var firstMe = await SendAuthenticated(HttpMethod.Get, MePath, firstToken))
+        {
+            Assert.Equal(HttpStatusCode.OK, firstMe.StatusCode);
+            Assert.True(firstMe.Headers.CacheControl?.NoStore);
+            var identity = await firstMe.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(new[] { "id", "name" }, identity.EnumerateObject().Select(p => p.Name).Order());
+            Assert.Equal(registeredId, identity.GetProperty("id").GetString());
+            Assert.Equal(_name, identity.GetProperty("name").GetString());
+        }
+
+        // Re-login returns the same stable ID and invalidates the previous token.
+        var secondToken = await Login();
+        using (var staleMe = await SendAuthenticated(HttpMethod.Get, MePath, firstToken))
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, staleMe.StatusCode);
+        }
+        using (var secondMe = await SendAuthenticated(HttpMethod.Get, MePath, secondToken))
+        {
+            Assert.Equal(HttpStatusCode.OK, secondMe.StatusCode);
+            var identity = await secondMe.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(registeredId, identity.GetProperty("id").GetString());
+            Assert.Equal(_name, identity.GetProperty("name").GetString());
+        }
+
+        // Another account gets its own distinct identity.
+        var otherName = $"{_name}-other";
+        await Register(otherName);
+        var otherToken = await Login(otherName);
+        using (var otherMe = await SendAuthenticated(HttpMethod.Get, MePath, otherToken))
+        {
+            Assert.Equal(HttpStatusCode.OK, otherMe.StatusCode);
+            var identity = await otherMe.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(otherName, identity.GetProperty("name").GetString());
+            Assert.NotEqual(registeredId, identity.GetProperty("id").GetString());
+        }
+
+        await AssertSessionStatus(LogoutPath, secondToken, HttpStatusCode.NoContent);
+        using var revokedMe = await SendAuthenticated(HttpMethod.Get, MePath, secondToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, revokedMe.StatusCode);
     }
 
     private Task<HttpResponseMessage> PostCredentials(string path, string name, string password) =>
