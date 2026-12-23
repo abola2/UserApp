@@ -125,6 +125,39 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
         return await Summaries(page).ToListAsync(cancellationToken);
     }
 
+    [HttpGet("changes")]
+    public async Task<ActionResult<ActivityChanges>> Changes(
+        CancellationToken cancellationToken, long cursor = 0, int limit = 50)
+    {
+        if (cursor < 0 || limit is < 1 or > 100)
+            return BadRequest("Cursor must be nonnegative and limit must be between 1 and 100.");
+
+        var upserted = await OwnedActivities().Where(x => x.ChangeSeq > cursor)
+            .OrderBy(x => x.ChangeSeq).Take(limit + 1)
+            .Select(x => new
+            {
+                x.ChangeSeq, x.Id, x.StartedAt, x.DurationMs, x.ActiveDurationMs, x.DistanceMeters, x.Archived
+            })
+            .ToListAsync(cancellationToken);
+        var deleted = await database.ActivityDeletions.AsNoTracking()
+            .Where(x => x.OwnerId == OwnerId && x.ChangeSeq > cursor)
+            .OrderBy(x => x.ChangeSeq).Take(limit + 1)
+            .Select(x => new { x.ChangeSeq, x.Id })
+            .ToListAsync(cancellationToken);
+
+        var merged = upserted.Select(x => (x.ChangeSeq, Summary: (ActivitySummary?)new ActivitySummary(x.Id,
+                x.StartedAt, x.DurationMs, x.ActiveDurationMs, x.DistanceMeters, x.Archived), Deleted: (Guid?)null))
+            .Concat(deleted.Select(x => (x.ChangeSeq, Summary: (ActivitySummary?)null, Deleted: (Guid?)x.Id)))
+            .OrderBy(x => x.ChangeSeq)
+            .ToList();
+        var page = merged.Take(limit).ToList();
+        return new ActivityChanges(
+            page.Count == 0 ? cursor : page[^1].ChangeSeq,
+            merged.Count > limit,
+            page.Where(x => x.Summary is not null).Select(x => x.Summary!).ToArray(),
+            page.Where(x => x.Deleted is not null).Select(x => x.Deleted!.Value).ToArray());
+    }
+
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<ActivityDetail>> Get(Guid id, CancellationToken cancellationToken)
     {
@@ -232,5 +265,6 @@ public sealed record TimedPoint(
 public sealed record ActivitySummary(Guid Id, DateTimeOffset StartedAt, long DurationMs, long ActiveDurationMs,
     double DistanceMeters, bool Archived = false);
 public sealed record UpdateActivity([property: JsonRequired] bool Archived);
+public sealed record ActivityChanges(long Cursor, bool HasMore, ActivitySummary[] Upserted, Guid[] Deleted);
 public sealed record ActivityDetail(Guid Id, DateTimeOffset StartedAt, long DurationMs, long ActiveDurationMs,
     double DistanceMeters, TimedPoint[] Points, PauseInterval[] Pauses, bool Archived = false);

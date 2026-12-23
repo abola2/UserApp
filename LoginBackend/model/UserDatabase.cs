@@ -29,6 +29,8 @@ public class UserDatabase : DbContext
             activity.Property(x => x.Archived).HasColumnName("archived");
             activity.Property(x => x.ActiveDurationMs).HasColumnName("active_duration_ms");
             activity.Property(x => x.DistanceMeters).HasColumnName("distance_meters");
+            activity.Property(x => x.ChangeSeq).HasColumnName("change_seq")
+                .ValueGeneratedOnAdd().HasDefaultValueSql("nextval('activity_change_seq')");
             activity.Property(x => x.MetadataJson).HasColumnName("metadata").HasColumnType("jsonb");
             activity.HasMany(x => x.Points).WithOne().HasForeignKey(x => x.ActivityId);
         });
@@ -52,6 +54,8 @@ public class UserDatabase : DbContext
             deletion.Property(x => x.OwnerId).HasColumnName("owner_id");
             deletion.Property(x => x.Id).HasColumnName("client_activity_id");
             deletion.Property(x => x.DeletedAt).HasColumnName("deleted_at");
+            deletion.Property(x => x.ChangeSeq).HasColumnName("change_seq")
+                .ValueGeneratedOnAdd().HasDefaultValueSql("nextval('activity_change_seq')");
         });
     }
 

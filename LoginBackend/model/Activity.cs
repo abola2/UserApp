@@ -12,6 +12,7 @@ public sealed class Activity
     public bool Archived { get; init; }
     public long ActiveDurationMs { get; init; }
     public double DistanceMeters { get; set; }
+    public long ChangeSeq { get; private set; }
     public string MetadataJson { get; init; } = "{}";
     public List<ActivityPoint> Points { get; init; } = [];
 }
@@ -33,4 +34,5 @@ public sealed class ActivityDeletion
     public required string OwnerId { get; init; }
     public Guid Id { get; init; }
     public DateTimeOffset DeletedAt { get; init; }
+    public long ChangeSeq { get; private set; }
 }
