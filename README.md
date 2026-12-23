@@ -93,6 +93,19 @@ The Compose database image includes PostGIS. For external PostgreSQL, install
 PostGIS and ensure the extension exists or allow the API startup role to
 create it. Startup adds activity tables without dropping account data.
 
+### Point telemetry and summary metrics
+
+Each point may also carry optional `altitude` (meters), `verticalAccuracy`
+(meters, nonnegative), `speed` (m/s, nonnegative) and `segment` (integer,
+default `0`). Missing readings stay `null` and are returned as sent. Increment
+`segment` after a resume or a long GPS gap so clients can break the route line
+and restart elevation tracking.
+
+Uploads may include `distanceMeters`. When omitted, the server sums the
+distance between consecutive points within the same segment, skipping gaps over
+five minutes and speeds above 25 m/s. History summaries and activity detail
+return `activeDurationMs` and `distanceMeters`, so lists do not need GPS points.
+
 ### Pauses
 
 The client records pause and resume times locally and includes completed

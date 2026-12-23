@@ -76,7 +76,8 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         var location = created.Headers.Location;
         Assert.NotNull(location);
         var detail = await Read<ActivityDetail>(location.ToString(), token);
-        Assert.Equal(Summary(activity), new ActivitySummary(detail.Id, detail.StartedAt, detail.DurationMs));
+        Assert.Equal(Summary(activity),
+            new ActivitySummary(detail.Id, detail.StartedAt, detail.DurationMs, detail.ActiveDurationMs, detail.DistanceMeters));
         Assert.Equal(TimeSpan.Zero, detail.StartedAt.Offset);
         Assert.Equal(activity.Points!.ToArray(), detail.Points);
         Assert.Equal(activity.Pauses!.ToArray(), detail.Pauses);
@@ -215,6 +216,55 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
     }
 
+    [Fact]
+    public async Task UploadAndDetailRoundTripOptionalPointTelemetryAndSummaryMetrics()
+    {
+        var token = await CreateSession();
+        var activity = NewActivity() with
+        {
+            Points =
+            [
+                new(51.5, -0.12, 0, 12.5, 3.5f, 2.75f, 0),
+                new(51.51, -0.13, 400),
+                new(51.52, -0.14, 800, Altitude: -3.25, Segment: 1),
+                new(51.53, -0.15, 1000, VerticalAccuracy: 8f, Speed: 0f, Segment: 1)
+            ],
+            Pauses = [new(100, 250)],
+            DistanceMeters = 123.4
+        };
+        await Upload(activity, token);
+
+        var expected = new ActivitySummary(activity.Id, activity.StartedAt.ToUniversalTime(), 1000, 850, 123.4);
+        Assert.Equal(expected, Assert.Single(await Read<ActivitySummary[]>(Path, token)));
+        var detail = await Read<ActivityDetail>($"{Path}/{activity.Id}", token);
+        Assert.Equal(850, detail.ActiveDurationMs);
+        Assert.Equal(123.4, detail.DistanceMeters);
+        Assert.Equal(activity.Points!.ToArray(), detail.Points);
+        Assert.Null(detail.Points[1].Altitude);
+        Assert.Null(detail.Points[1].Speed);
+    }
+
+    [Fact]
+    public async Task UploadComputesDistanceWhenOmittedSkippingGapsAndSegmentBreaks()
+    {
+        var token = await CreateSession();
+        var activity = NewActivity() with
+        {
+            DurationMs = 30_000,
+            Points =
+            [
+                new(0, 0, 0), new(0.0001, 0, 10_000),
+                new(10, 10, 20_000, Segment: 1), new(10.0001, 10, 30_000, Segment: 1)
+            ],
+            DistanceMeters = null
+        };
+        await Upload(activity, token);
+
+        // Two ~11.12 m legs; the jump between segments is excluded.
+        var summary = Assert.Single(await Read<ActivitySummary[]>(Path, token));
+        Assert.InRange(summary.DistanceMeters, 22.0, 22.5);
+    }
+
     [Theory]
     [InlineData("offset=-1")]
     [InlineData("limit=0")]
@@ -239,6 +289,10 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
     [InlineData("overlapping pauses")]
     [InlineData("pause after finish")]
     [InlineData("empty pause")]
+    [InlineData("negative distance")]
+    [InlineData("negative vertical accuracy")]
+    [InlineData("negative speed")]
+    [InlineData("negative segment")]
     public async Task InvalidUploadIsRejectedWithoutSavingAnActivity(string invalidField)
     {
         var token = await CreateSession();
@@ -258,6 +312,10 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
             "overlapping pauses" => valid with { Pauses = [new(100, 300), new(299, 400)] },
             "pause after finish" => valid with { Pauses = [new(900, 1001)] },
             "empty pause" => valid with { Pauses = [new(100, 100)] },
+            "negative distance" => valid with { DistanceMeters = -1 },
+            "negative vertical accuracy" => valid with { Points = [new(0, 0, 0, VerticalAccuracy: -1f), new(0, 0, 1000)] },
+            "negative speed" => valid with { Points = [new(0, 0, 0, Speed: -1f), new(0, 0, 1000)] },
+            "negative segment" => valid with { Points = [new(0, 0, 0, Segment: -1), new(0, 0, 1000)] },
             _ => throw new ArgumentOutOfRangeException(nameof(invalidField))
         };
         using var response = await Send(HttpMethod.Post, Path, token, JsonContent.Create(activity));
@@ -280,10 +338,12 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
 
     private static SaveActivity NewActivity() => new(Guid.NewGuid(),
         new DateTimeOffset(2025, 5, 1, 12, 0, 0, TimeSpan.FromHours(2)), 1000,
-        [new(51.5, -0.12, 0), new(51.51, -0.13, 1000)]);
+        [new(51.5, -0.12, 0), new(51.51, -0.13, 1000)], DistanceMeters: 1500);
 
     private static ActivitySummary Summary(SaveActivity activity) =>
-        new(activity.Id, activity.StartedAt.ToUniversalTime(), activity.DurationMs);
+        new(activity.Id, activity.StartedAt.ToUniversalTime(), activity.DurationMs,
+            activity.DurationMs - (activity.Pauses?.Sum(p => p!.EndElapsedMs - p.StartElapsedMs) ?? 0),
+            activity.DistanceMeters ?? 0);
 
     private async Task Upload(SaveActivity activity, string token)
     {

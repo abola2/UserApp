@@ -17,6 +17,8 @@ internal static class ActivitySchema
         );
         ALTER TABLE activities ADD COLUMN IF NOT EXISTS metadata jsonb NOT NULL DEFAULT '{{}}'::jsonb;
         ALTER TABLE activities ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
+        ALTER TABLE activities ADD COLUMN IF NOT EXISTS active_duration_ms bigint NOT NULL DEFAULT 0;
+        ALTER TABLE activities ADD COLUMN IF NOT EXISTS distance_meters double precision NOT NULL DEFAULT 0;
         CREATE INDEX IF NOT EXISTS ix_activities_history ON activities (owner_id, started_at DESC, client_activity_id);
         CREATE TABLE IF NOT EXISTS activity_points (
             activity_id bigint NOT NULL REFERENCES activities (activity_id) ON DELETE CASCADE,
@@ -25,6 +27,10 @@ internal static class ActivitySchema
             position geometry(Point, 4326) NOT NULL,
             PRIMARY KEY (activity_id, sample_index)
         );
+        ALTER TABLE activity_points ADD COLUMN IF NOT EXISTS altitude double precision;
+        ALTER TABLE activity_points ADD COLUMN IF NOT EXISTS vertical_accuracy real;
+        ALTER TABLE activity_points ADD COLUMN IF NOT EXISTS speed real;
+        ALTER TABLE activity_points ADD COLUMN IF NOT EXISTS segment integer NOT NULL DEFAULT 0;
         CREATE TABLE IF NOT EXISTS activity_deletions (
             owner_id text NOT NULL REFERENCES "Users" ("Uuid") ON DELETE CASCADE,
             client_activity_id uuid NOT NULL,
