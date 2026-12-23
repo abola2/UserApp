@@ -1,4 +1,5 @@
-﻿using System.Threading.RateLimiting;
+﻿using System.Net;
+using System.Threading.RateLimiting;
 using LoginBackend.controller;
 using LoginBackend.model;
 using LoginBackend.service;
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
@@ -51,6 +53,22 @@ public partial class Program
         builder.Services.AddAuthentication(SessionAuthenticationHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, _ => { });
         builder.Services.AddAuthorization();
+        builder.Services.Configure<ForwardedHeadersOptions>(options =>
+        {
+            options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+            var section = builder.Configuration.GetSection("ForwardedHeaders");
+            options.ForwardLimit = section.GetValue<int?>("ForwardLimit") ?? 1;
+            foreach (var proxy in section.GetSection("KnownProxies").Get<string[]>() ?? [])
+            {
+                if (!string.IsNullOrWhiteSpace(proxy))
+                    options.KnownProxies.Add(IPAddress.Parse(proxy.Trim()));
+            }
+            foreach (var network in section.GetSection("KnownNetworks").Get<string[]>() ?? [])
+            {
+                if (!string.IsNullOrWhiteSpace(network))
+                    options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(network.Trim()));
+            }
+        });
 
         var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
             ?? throw new InvalidOperationException("Set ConnectionStrings__DefaultConnection to a PostgreSQL connection string.");
@@ -83,6 +101,7 @@ public partial class Program
 
         var app = builder.Build();
 
+        app.UseForwardedHeaders();
         app.UseRateLimiter();
         app.UseAuthentication();
         app.UseAuthorization();
