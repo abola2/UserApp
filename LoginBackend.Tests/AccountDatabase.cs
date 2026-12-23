@@ -5,7 +5,7 @@ namespace LoginBackend.Tests;
 
 public sealed class AccountDatabase : IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgis/postgis:16-3.5")
+    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgis/postgis:19-3.7")
         .WithPassword(Guid.NewGuid().ToString("N"))
         .Build();
 
