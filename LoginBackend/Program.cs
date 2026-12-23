@@ -47,6 +47,7 @@ public partial class Program
                 "Sessions requires positive lifetimes with AccessTokenLifetime <= RefreshTokenLifetime <= AbsoluteSessionLifetime.")
             .ValidateOnStart();
         builder.Services.AddScoped<UserService>();
+        builder.Services.AddScoped<ActivityService>();
         builder.Services.AddAuthentication(SessionAuthenticationHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, _ => { });
         builder.Services.AddAuthorization();
