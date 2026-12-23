@@ -9,7 +9,9 @@ public class UserDatabase : DbContext
     
     public DbSet<User> Users { get; set; }
     
-    public DbSet<SessionToken> SessionTokens { get; set; }
+    public DbSet<UserSession> UserSessions => Set<UserSession>();
+
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
 
     public DbSet<Activity> Activities => Set<Activity>();
 
@@ -17,6 +19,28 @@ public class UserDatabase : DbContext
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
+        builder.Entity<UserSession>(session =>
+        {
+            session.HasKey(x => x.Id);
+            session.Property(x => x.Id).ValueGeneratedNever();
+            session.HasIndex(x => x.AccessTokenHash).IsUnique();
+            session.HasIndex(x => x.UserId);
+            session.HasOne(x => x.User)
+                .WithMany(u => u.Sessions)
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+        builder.Entity<RefreshToken>(token =>
+        {
+            token.HasKey(x => x.Id);
+            token.Property(x => x.Id).ValueGeneratedNever();
+            token.HasIndex(x => x.TokenHash).IsUnique();
+            token.HasIndex(x => x.SessionId);
+            token.HasOne(x => x.Session)
+                .WithMany(s => s.RefreshTokens)
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
         builder.Entity<Activity>(activity =>
         {
             activity.ToTable("activities", table => table.ExcludeFromMigrations());

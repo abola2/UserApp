@@ -14,7 +14,7 @@ public sealed class SessionAuthenticationHandler(
     UserService users) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     public const string SchemeName = "Bearer";
-    public const string TokenHashClaim = "session_token_hash";
+    public const string SessionIdClaim = "session_id";
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
@@ -26,16 +26,16 @@ public sealed class SessionAuthenticationHandler(
         }
 
         var hash = SessionUtil.HashToken(header.Parameter);
-        var account = await users.FindSessionIdentity(hash, Context.RequestAborted);
-        if (account is null)
+        var session = await users.FindSession(hash, Context.RequestAborted);
+        if (session is null)
         {
             return AuthenticateResult.Fail("Invalid or expired session.");
         }
 
         var identity = new ClaimsIdentity([
-            new Claim(ClaimTypes.NameIdentifier, account.Id),
-            new Claim(ClaimTypes.Name, account.Name),
-            new Claim(TokenHashClaim, hash)
+            new Claim(ClaimTypes.NameIdentifier, session.Account.Id),
+            new Claim(ClaimTypes.Name, session.Account.Name),
+            new Claim(SessionIdClaim, session.SessionId.ToString())
         ], SchemeName);
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName));
     }

@@ -23,18 +23,53 @@ the schema on first startup. Existing SQLite data is not imported automatically.
 
 - `POST /api/register` accepts `name` and `password`, and returns `201` with
   only `id` and `name`. Invalid input returns `400`; duplicate names return `409`.
-- `POST /api/login/user` accepts the same credentials and returns a session
-  token as a string. Invalid credentials return `401`. A new login replaces
-  the account's previous session; sessions expire after 12 hours.
-- Send `Authorization: Bearer <token>` to `GET /api/me` to fetch the signed-in
-  account's stable `id` and `name`, or to `POST /api/login/hello` to check your
-  session. `POST /api/login/logout` revokes the current token and returns `204`.
+- `POST /api/login/user` accepts `name`, `password`, and an optional `deviceName`
+  (up to 100 characters). Invalid credentials return `401`. Each login creates
+  an independent per-device session (multiple concurrent logins are allowed) and
+  returns a JSON token bundle with `Cache-Control: no-store`:
+  ```json
+  {
+    "accessToken": "<64-hex-token>",
+    "tokenType": "Bearer",
+    "expiresIn": 900,
+    "expiresAt": "2026-12-23T16:35:09Z",
+    "refreshToken": "<64-hex-token>",
+    "refreshExpiresAt": "2027-01-22T16:20:09Z",
+    "sessionId": "0194..."
+  }
+  ```
+  Both tokens are 256-bit random opaque values stored only as SHA-256 hashes.
+  By default, access tokens expire after 15 minutes, refresh tokens expire after
+  30 days (sliding on each rotation), and sessions have a 90-day absolute
+  lifetime from login. Override these via `Sessions__AccessTokenLifetime`,
+  `Sessions__RefreshTokenLifetime`, and `Sessions__AbsoluteSessionLifetime`
+  (as `TimeSpan` values, e.g. `00:15:00`, `30.00:00:00`, `90.00:00:00`).
+- `POST /api/login/refresh` accepts `{ "refreshToken": "<token>" }`, rotates
+  the refresh token, invalidates the session's previous access token, and
+  returns a new token bundle with the same `sessionId`. Unknown, expired,
+  revoked, or reused tokens return `401`. Replaying any previously rotated
+  refresh token revokes the entire session (including its active access and
+  refresh tokens) without affecting other devices.
+- Send `Authorization: Bearer <accessToken>` to `GET /api/me` to fetch the
+  signed-in account's stable `id` and `name`, or to `POST /api/login/hello` to
+  check your session.
+- `POST /api/login/logout` revokes only the current device session and its
+  refresh tokens and returns `204`.
+- `GET /api/sessions` lists the signed-in account's active sessions (`id`,
+  `deviceName`, `createdAt`, `lastRefreshedAt`, `expiresAt`, `current`).
+  `DELETE /api/sessions/{id}` revokes one of the account's active sessions and
+  returns `204` (`404` if missing, already revoked, or owned by another
+  account).
   Deploy behind HTTPS outside local development.
 
-Clients using the old cookie or raw-token header must sign in again and switch
-to the Bearer header. On startup the API adds a unique username index to
-existing databases. If an existing database already contains duplicate names,
-resolve them before deploying this version.
+Breaking change: `POST /api/login/user` now returns the JSON object above
+instead of a single token string. Clients using the previous single-string
+response or the legacy cookie/raw-token header must sign in again, read
+`accessToken`/`refreshToken`, and call `POST /api/login/refresh` when the
+access token expires. On startup the API adds the `UserSessions` and
+`RefreshTokens` tables to existing databases and adds a unique username index
+if missing. If an existing database already contains duplicate names, resolve
+them before deploying this version.
 
 ### Account tests
 
@@ -47,9 +82,10 @@ database configuration is needed.
 
 Record GPS points locally during an activity, such as a run or walk, even
 when offline. After Finish, keep the completed activity locally until upload
-succeeds. There is no live upload endpoint. If the session has expired, sign
-in again before syncing; keep pending activities tied to the account that
-recorded them.
+succeeds. There is no live upload endpoint. If the access token has expired,
+call `POST /api/login/refresh` (or sign in again if the refresh token has
+expired or been revoked) before syncing; keep pending activities tied to the
+account that recorded them.
 
 All activity endpoints require `Authorization: Bearer <token>`:
 
