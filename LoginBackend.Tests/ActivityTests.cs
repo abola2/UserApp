@@ -47,7 +47,8 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         using var delete = await Send(HttpMethod.Delete, $"{Path}/{activity.Id}", token);
         using var patch = await Send(HttpMethod.Patch, $"{Path}/{activity.Id}", token,
             JsonContent.Create(new { archived = true }));
-        foreach (var response in new[] { upload, list, detail, delete, patch })
+        using var changes = await Send(HttpMethod.Get, $"{Path}/changes", token);
+        foreach (var response in new[] { upload, list, detail, delete, patch, changes })
         {
             Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
             Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
@@ -263,6 +264,56 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         // Two ~11.12 m legs; the jump between segments is excluded.
         var summary = Assert.Single(await Read<ActivitySummary[]>(Path, token));
         Assert.InRange(summary.DistanceMeters, 22.0, 22.5);
+    }
+
+    [Fact]
+    public async Task ChangesFeedReconcilesUploadsArchivesDeletionsPaginationAndIsolation()
+    {
+        var token = await CreateSession();
+        var other = await CreateSession();
+        var empty = await Read<ActivityChanges>($"{Path}/changes?cursor=0", token);
+        Assert.Equal(new ActivityChanges(0, false, [], []), empty with { Upserted = [], Deleted = [] });
+
+        var a = NewActivity();
+        var b = NewActivity();
+        await Upload(a, token);
+        await Upload(b, token);
+        var first = await Read<ActivityChanges>($"{Path}/changes?cursor=0&limit=1", token);
+        Assert.True(first.HasMore);
+        var second = await Read<ActivityChanges>($"{Path}/changes?cursor={first.Cursor}&limit=1", token);
+        Assert.False(second.HasMore);
+        Assert.Equal(new[] { a.Id, b.Id }.Order(),
+            first.Upserted.Concat(second.Upserted).Select(x => x.Id).Order());
+
+        using (var archived = await Send(HttpMethod.Patch, $"{Path}/{a.Id}", token,
+            JsonContent.Create(new { archived = true })))
+            Assert.Equal(HttpStatusCode.OK, archived.StatusCode);
+        using (var deleted = await Send(HttpMethod.Delete, $"{Path}/{b.Id}", token))
+            Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        await Upload(NewActivity(), other);
+
+        var changes = await Read<ActivityChanges>($"{Path}/changes?cursor={second.Cursor}", token);
+        var upserted = Assert.Single(changes.Upserted);
+        Assert.Equal(a.Id, upserted.Id);
+        Assert.True(upserted.Archived);
+        Assert.Equal(b.Id, Assert.Single(changes.Deleted));
+        Assert.False(changes.HasMore);
+        Assert.True(changes.Cursor > second.Cursor);
+
+        var caughtUp = await Read<ActivityChanges>($"{Path}/changes?cursor={changes.Cursor}", token);
+        Assert.Empty(caughtUp.Upserted);
+        Assert.Empty(caughtUp.Deleted);
+        Assert.Equal(changes.Cursor, caughtUp.Cursor);
+    }
+
+    [Theory]
+    [InlineData("cursor=-1")]
+    [InlineData("limit=0")]
+    [InlineData("limit=101")]
+    public async Task InvalidChangesQueryIsRejected(string query)
+    {
+        using var response = await Send(HttpMethod.Get, $"{Path}/changes?{query}", await CreateSession());
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Theory]

@@ -62,6 +62,12 @@ All activity endpoints require `Authorization: Bearer <token>`:
 - `PATCH /api/activities/{id}` with `{ "archived": true }` archives an activity
   (or `false` restores it) without deleting its route and returns the updated
   summary. A missing activity or one owned by another account returns `404`.
+- `GET /api/activities/changes?cursor=0&limit=50` returns edits since a cursor
+  without refetching all history: `{ cursor, hasMore, upserted, deleted }`.
+  `upserted` holds summaries of activities uploaded or archived/restored since
+  the cursor, `deleted` holds IDs deleted since then. Start with `cursor=0`,
+  apply the page, store the returned `cursor`, and repeat while `hasMore` is
+  true. The limit is 1–100.
 - `GET /api/activities/{id}` returns the summary and ordered timed points. A
   missing activity or one owned by another account returns `404`.
 - `DELETE /api/activities/{id}` deletes the caller's activity and GPS points,
