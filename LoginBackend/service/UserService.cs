@@ -81,51 +81,76 @@ public class UserService(UserDatabase database, IOptions<AuthSessionOptions> ses
             return null;
 
         await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
-
-        // Lock the parent session row first so concurrent refreshes, reuse revocation, and logout serialize cleanly.
-        var session = await LockSession(lookup.SessionId, cancellationToken);
-        if (session is null || session.RevokedAt is not null)
-            return null;
-
-        var token = await database.RefreshTokens.SingleAsync(rt => rt.Id == lookup.Id, cancellationToken);
         var now = DateTimeOffset.UtcNow;
 
-        if (token.ConsumedAt is not null)
+        // Atomically consume the token only if it is unconsumed, unrevoked, unexpired, and belongs to an active session.
+        var consumed = await database.RefreshTokens
+            .Where(rt => rt.Id == lookup.Id
+                && rt.ConsumedAt == null
+                && rt.RevokedAt == null
+                && rt.ExpiresAt > now
+                && rt.Session!.RevokedAt == null
+                && rt.Session.AbsoluteExpiresAt > now)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(rt => rt.ConsumedAt, now), cancellationToken);
+
+        if (consumed == 0)
         {
             // Replaying an already-rotated refresh token revokes the whole session (including its active tokens).
-            await RevokeLockedSession(session, now, cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            var isReused = await database.RefreshTokens.AsNoTracking()
+                .AnyAsync(rt => rt.Id == lookup.Id && rt.ConsumedAt != null, cancellationToken);
+            if (isReused)
+            {
+                await RevokeSessionRows(lookup.SessionId, userId: null, now, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+
             return null;
         }
 
-        if (token.RevokedAt is not null || token.ExpiresAt <= now || session.AbsoluteExpiresAt <= now)
-            return null;
+        var absoluteExpiresAt = await database.UserSessions.AsNoTracking()
+            .Where(s => s.Id == lookup.SessionId)
+            .Select(s => s.AbsoluteExpiresAt)
+            .SingleAsync(cancellationToken);
 
         var accessToken = SessionUtil.GenerateToken();
-        var accessExpiresAt = Cap(now + _options.AccessTokenLifetime, session.AbsoluteExpiresAt);
+        var accessExpiresAt = Cap(now + _options.AccessTokenLifetime, absoluteExpiresAt);
         var nextRefreshValue = SessionUtil.GenerateToken();
-        var nextRefreshExpiresAt = Cap(now + _options.RefreshTokenLifetime, session.AbsoluteExpiresAt);
+        var nextRefreshExpiresAt = Cap(now + _options.RefreshTokenLifetime, absoluteExpiresAt);
+
+        var sessionUpdated = await database.UserSessions
+            .Where(s => s.Id == lookup.SessionId
+                && s.RevokedAt == null
+                && s.AbsoluteExpiresAt > now)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(s => s.AccessTokenHash, SessionUtil.HashToken(accessToken))
+                .SetProperty(s => s.AccessTokenExpiresAt, accessExpiresAt)
+                .SetProperty(s => s.LastRefreshedAt, now), cancellationToken);
+        if (sessionUpdated == 0)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return null;
+        }
 
         var replacement = new RefreshToken
         {
             Id = Guid.NewGuid(),
-            SessionId = session.Id,
+            SessionId = lookup.SessionId,
             TokenHash = SessionUtil.HashToken(nextRefreshValue),
             CreatedAt = now,
             ExpiresAt = nextRefreshExpiresAt
         };
-
-        token.ConsumedAt = now;
-        token.ReplacedByTokenId = replacement.Id;
-        session.AccessTokenHash = SessionUtil.HashToken(accessToken);
-        session.AccessTokenExpiresAt = accessExpiresAt;
-        session.LastRefreshedAt = now;
-
         database.RefreshTokens.Add(replacement);
         await database.SaveChangesAsync(cancellationToken);
+
+        await database.RefreshTokens
+            .Where(rt => rt.Id == lookup.Id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(rt => rt.ReplacedByTokenId, replacement.Id), cancellationToken);
+
         await transaction.CommitAsync(cancellationToken);
 
-        return ToAuthTokens(session.Id, accessToken, accessExpiresAt, nextRefreshValue, nextRefreshExpiresAt, now);
+        return ToAuthTokens(lookup.SessionId, accessToken, accessExpiresAt, nextRefreshValue, nextRefreshExpiresAt, now);
     }
 
     public Task<AuthenticatedSession?> FindSession(string accessTokenHash, CancellationToken cancellationToken)
@@ -175,37 +200,35 @@ public class UserService(UserDatabase database, IOptions<AuthSessionOptions> ses
     private async Task<bool> RevokeSession(Guid sessionId, string? userId, CancellationToken cancellationToken)
     {
         await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
-        var session = await LockSession(sessionId, cancellationToken);
         var now = DateTimeOffset.UtcNow;
-        if (session is null
-            || session.RevokedAt is not null
-            || session.AbsoluteExpiresAt <= now
-            || (userId is not null && session.UserId != userId))
-        {
+        var revoked = await RevokeSessionRows(sessionId, userId, now, cancellationToken);
+        if (!revoked)
             return false;
-        }
 
-        await RevokeLockedSession(session, now, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;
     }
 
-    private async Task<UserSession?> LockSession(Guid sessionId, CancellationToken cancellationToken)
+    private async Task<bool> RevokeSessionRows(
+        Guid sessionId, string? userId, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        // Materialize with ToListAsync so EF Core does not wrap FOR UPDATE in a subquery.
-        var sessions = await database.UserSessions
-            .FromSqlInterpolated($"SELECT * FROM \"UserSessions\" WHERE \"Id\" = {sessionId} FOR UPDATE")
-            .ToListAsync(cancellationToken);
-        return sessions.SingleOrDefault();
-    }
-
-    private async Task RevokeLockedSession(UserSession session, DateTimeOffset now, CancellationToken cancellationToken)
-    {
-        session.RevokedAt = now;
-        await database.SaveChangesAsync(cancellationToken);
+        // Update RefreshTokens before UserSessions so Refresh and Revoke acquire row locks in the same table order.
         await database.RefreshTokens
-            .Where(rt => rt.SessionId == session.Id && rt.RevokedAt == null)
+            .Where(rt => rt.SessionId == sessionId
+                && rt.RevokedAt == null
+                && rt.Session!.RevokedAt == null
+                && rt.Session.AbsoluteExpiresAt > now
+                && (userId == null || rt.Session.UserId == userId))
             .ExecuteUpdateAsync(setters => setters.SetProperty(rt => rt.RevokedAt, now), cancellationToken);
+
+        var revoked = await database.UserSessions
+            .Where(s => s.Id == sessionId
+                && s.RevokedAt == null
+                && s.AbsoluteExpiresAt > now
+                && (userId == null || s.UserId == userId))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.RevokedAt, now), cancellationToken);
+
+        return revoked > 0;
     }
 
     private static DateTimeOffset Cap(DateTimeOffset candidate, DateTimeOffset ceiling) =>
