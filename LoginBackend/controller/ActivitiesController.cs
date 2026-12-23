@@ -200,6 +200,8 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
             if (to.Segment != from.Segment || deltaMs <= 0 || deltaMs > maxGapMs)
                 continue;
 
+            // Haversine great-circle distance (in meters) between two lat/lon points on a sphere:
+            // convert degrees to radians, compute the chord-length term `a`, then arc length `2 * R * asin(sqrt(a))`.
             var lat1 = from.Lat * Math.PI / 180;
             var lat2 = to.Lat * Math.PI / 180;
             var dLat = lat2 - lat1;
@@ -207,6 +209,8 @@ public sealed class ActivitiesController(UserDatabase database, IOptions<Activit
             var a = Math.Sin(dLat / 2) * Math.Sin(dLat / 2)
                 + Math.Cos(lat1) * Math.Cos(lat2) * Math.Sin(dLon / 2) * Math.Sin(dLon / 2);
             var meters = 2 * earthRadiusMeters * Math.Asin(Math.Min(1, Math.Sqrt(a)));
+
+            // Only count the leg if its implied speed (m/s) is plausible, filtering out GPS teleport spikes.
             if (meters * 1000.0 / deltaMs <= maxSpeedMetersPerSecond)
                 total += meters;
         }
