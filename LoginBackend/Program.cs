@@ -39,6 +39,13 @@ public partial class Program
             .Validate(limits => limits.MaxPoints >= 2 && limits.MaxRequestBytes > 0,
                 "ActivityUpload requires MaxPoints >= 2 and a positive MaxRequestBytes.")
             .ValidateOnStart();
+        builder.Services.AddOptions<AuthSessionOptions>()
+            .BindConfiguration(AuthSessionOptions.Section)
+            .Validate(options => options.AccessTokenLifetime > TimeSpan.Zero
+                && options.RefreshTokenLifetime >= options.AccessTokenLifetime
+                && options.AbsoluteSessionLifetime >= options.RefreshTokenLifetime,
+                "Sessions requires positive lifetimes with AccessTokenLifetime <= RefreshTokenLifetime <= AbsoluteSessionLifetime.")
+            .ValidateOnStart();
         builder.Services.AddScoped<UserService>();
         builder.Services.AddAuthentication(SessionAuthenticationHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, _ => { });
@@ -121,8 +128,7 @@ public partial class Program
             db.Database.EnsureCreated();
             // EnsureCreated does not update databases provisioned by earlier releases.
             db.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_Users_Name" ON "Users" ("Name");""");
-            // Legacy plaintext tokens had a user ID prefix followed by a colon.
-            db.Database.ExecuteSqlRaw("""DELETE FROM "SessionToken" WHERE strpos("Token", ':') > 0;""");
+            SessionSchema.EnsureCreated(db);
             ActivitySchema.EnsureCreated(db);
         }
 

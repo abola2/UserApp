@@ -20,7 +20,7 @@ public class User(string name, Byte[] password, Byte[] hash)
     [Required]
     public Byte[] Hash { get; set; } = hash;
 
-    public SessionToken? SessionToken { get; set; }
+    public ICollection<UserSession> Sessions { get; set; } = [];
     
     
 }

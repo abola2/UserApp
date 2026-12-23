@@ -416,9 +416,8 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         Assert.Equal(HttpStatusCode.Created, registered.StatusCode);
         using var login = await _client.PostAsJsonAsync("/api/login/user", credentials);
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
-        return login.Content.Headers.ContentType?.MediaType == "application/json"
-            ? Assert.IsType<string>(await login.Content.ReadFromJsonAsync<string>())
-            : await login.Content.ReadAsStringAsync();
+        var tokens = Assert.IsType<AuthTokens>(await login.Content.ReadFromJsonAsync<AuthTokens>());
+        return tokens.AccessToken;
     }
 
     private async Task<HttpResponseMessage> Send(HttpMethod method, string path, string? token, HttpContent? content = null)
