@@ -45,7 +45,10 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         using var list = await Send(HttpMethod.Get, Path, token);
         using var detail = await Send(HttpMethod.Get, $"{Path}/{activity.Id}", token);
         using var delete = await Send(HttpMethod.Delete, $"{Path}/{activity.Id}", token);
-        foreach (var response in new[] { upload, list, detail, delete })
+        using var patch = await Send(HttpMethod.Patch, $"{Path}/{activity.Id}", token,
+            JsonContent.Create(new { archived = true }));
+        using var changes = await Send(HttpMethod.Get, $"{Path}/changes", token);
+        foreach (var response in new[] { upload, list, detail, delete, patch, changes })
         {
             Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
             Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
@@ -74,7 +77,8 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         var location = created.Headers.Location;
         Assert.NotNull(location);
         var detail = await Read<ActivityDetail>(location.ToString(), token);
-        Assert.Equal(Summary(activity), new ActivitySummary(detail.Id, detail.StartedAt, detail.DurationMs));
+        Assert.Equal(Summary(activity),
+            new ActivitySummary(detail.Id, detail.StartedAt, detail.DurationMs, detail.ActiveDurationMs, detail.DistanceMeters));
         Assert.Equal(TimeSpan.Zero, detail.StartedAt.Offset);
         Assert.Equal(activity.Points!.ToArray(), detail.Points);
         Assert.Equal(activity.Pauses!.ToArray(), detail.Pauses);
@@ -169,6 +173,149 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         Assert.Empty(await Read<ActivitySummary[]>($"{Path}?offset=3&limit=1", token));
     }
 
+    [Fact]
+    public async Task ArchiveAndRestorePersistsFlagFiltersHistoryAndPreservesRoute()
+    {
+        var token = await CreateSession();
+        var other = await CreateSession();
+        var keep = NewActivity();
+        var archive = NewActivity() with { StartedAt = keep.StartedAt.AddDays(-1) };
+        await Upload(keep, token);
+        await Upload(archive, token);
+        await Upload(archive, other);
+
+        async Task<ActivitySummary> SetArchived(string session, Guid id, bool archived)
+        {
+            using var response = await Send(HttpMethod.Patch, $"{Path}/{id}", session,
+                JsonContent.Create(new { archived }));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return Assert.IsType<ActivitySummary>(await response.Content.ReadFromJsonAsync<ActivitySummary>());
+        }
+
+        Assert.Equal(Summary(archive) with { Archived = true }, await SetArchived(token, archive.Id, true));
+        Assert.Equal(Summary(keep), Assert.Single(await Read<ActivitySummary[]>($"{Path}?archived=false", token)));
+        Assert.Equal(Summary(archive) with { Archived = true },
+            Assert.Single(await Read<ActivitySummary[]>($"{Path}?archived=true", token)));
+        Assert.Equal(new[] { Summary(keep), Summary(archive) with { Archived = true } },
+            await Read<ActivitySummary[]>(Path, token));
+
+        var detail = await Read<ActivityDetail>($"{Path}/{archive.Id}", token);
+        Assert.True(detail.Archived);
+        Assert.Equal(archive.Points!.ToArray(), detail.Points);
+        // Another account's activity with the same client ID is unaffected.
+        Assert.False((await Read<ActivityDetail>($"{Path}/{archive.Id}", other)).Archived);
+
+        Assert.Equal(Summary(archive), await SetArchived(token, archive.Id, false));
+        Assert.Empty(await Read<ActivitySummary[]>($"{Path}?archived=true", token));
+        Assert.Equal(2, (await Read<ActivitySummary[]>($"{Path}?archived=false", token)).Length);
+
+        using var missing = await Send(HttpMethod.Patch, $"{Path}/{Guid.NewGuid()}", token,
+            JsonContent.Create(new { archived = true }));
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        using var invalid = await Send(HttpMethod.Patch, $"{Path}/{keep.Id}", token,
+            JsonContent.Create(new { }));
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+    }
+
+    [Fact]
+    public async Task UploadAndDetailRoundTripOptionalPointTelemetryAndSummaryMetrics()
+    {
+        var token = await CreateSession();
+        var activity = NewActivity() with
+        {
+            Points =
+            [
+                new(51.5, -0.12, 0, 12.5, 3.5f, 2.75f, 0),
+                new(51.51, -0.13, 400),
+                new(51.52, -0.14, 800, Altitude: -3.25, Segment: 1),
+                new(51.53, -0.15, 1000, VerticalAccuracy: 8f, Speed: 0f, Segment: 1)
+            ],
+            Pauses = [new(100, 250)],
+            DistanceMeters = 123.4
+        };
+        await Upload(activity, token);
+
+        var expected = new ActivitySummary(activity.Id, activity.StartedAt.ToUniversalTime(), 1000, 850, 123.4);
+        Assert.Equal(expected, Assert.Single(await Read<ActivitySummary[]>(Path, token)));
+        var detail = await Read<ActivityDetail>($"{Path}/{activity.Id}", token);
+        Assert.Equal(850, detail.ActiveDurationMs);
+        Assert.Equal(123.4, detail.DistanceMeters);
+        Assert.Equal(activity.Points!.ToArray(), detail.Points);
+        Assert.Null(detail.Points[1].Altitude);
+        Assert.Null(detail.Points[1].Speed);
+    }
+
+    [Fact]
+    public async Task UploadComputesDistanceWhenOmittedSkippingGapsAndSegmentBreaks()
+    {
+        var token = await CreateSession();
+        var activity = NewActivity() with
+        {
+            DurationMs = 30_000,
+            Points =
+            [
+                new(0, 0, 0), new(0.0001, 0, 10_000),
+                new(10, 10, 20_000, Segment: 1), new(10.0001, 10, 30_000, Segment: 1)
+            ],
+            DistanceMeters = null
+        };
+        await Upload(activity, token);
+
+        // Two ~11.12 m legs; the jump between segments is excluded.
+        var summary = Assert.Single(await Read<ActivitySummary[]>(Path, token));
+        Assert.InRange(summary.DistanceMeters, 22.0, 22.5);
+    }
+
+    [Fact]
+    public async Task ChangesFeedReconcilesUploadsArchivesDeletionsPaginationAndIsolation()
+    {
+        var token = await CreateSession();
+        var other = await CreateSession();
+        var empty = await Read<ActivityChanges>($"{Path}/changes?cursor=0", token);
+        Assert.Equal(new ActivityChanges(0, false, [], []), empty with { Upserted = [], Deleted = [] });
+
+        var a = NewActivity();
+        var b = NewActivity();
+        await Upload(a, token);
+        await Upload(b, token);
+        var first = await Read<ActivityChanges>($"{Path}/changes?cursor=0&limit=1", token);
+        Assert.True(first.HasMore);
+        var second = await Read<ActivityChanges>($"{Path}/changes?cursor={first.Cursor}&limit=1", token);
+        Assert.False(second.HasMore);
+        Assert.Equal(new[] { a.Id, b.Id }.Order(),
+            first.Upserted.Concat(second.Upserted).Select(x => x.Id).Order());
+
+        using (var archived = await Send(HttpMethod.Patch, $"{Path}/{a.Id}", token,
+            JsonContent.Create(new { archived = true })))
+            Assert.Equal(HttpStatusCode.OK, archived.StatusCode);
+        using (var deleted = await Send(HttpMethod.Delete, $"{Path}/{b.Id}", token))
+            Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        await Upload(NewActivity(), other);
+
+        var changes = await Read<ActivityChanges>($"{Path}/changes?cursor={second.Cursor}", token);
+        var upserted = Assert.Single(changes.Upserted);
+        Assert.Equal(a.Id, upserted.Id);
+        Assert.True(upserted.Archived);
+        Assert.Equal(b.Id, Assert.Single(changes.Deleted));
+        Assert.False(changes.HasMore);
+        Assert.True(changes.Cursor > second.Cursor);
+
+        var caughtUp = await Read<ActivityChanges>($"{Path}/changes?cursor={changes.Cursor}", token);
+        Assert.Empty(caughtUp.Upserted);
+        Assert.Empty(caughtUp.Deleted);
+        Assert.Equal(changes.Cursor, caughtUp.Cursor);
+    }
+
+    [Theory]
+    [InlineData("cursor=-1")]
+    [InlineData("limit=0")]
+    [InlineData("limit=101")]
+    public async Task InvalidChangesQueryIsRejected(string query)
+    {
+        using var response = await Send(HttpMethod.Get, $"{Path}/changes?{query}", await CreateSession());
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
     [Theory]
     [InlineData("offset=-1")]
     [InlineData("limit=0")]
@@ -193,6 +340,10 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
     [InlineData("overlapping pauses")]
     [InlineData("pause after finish")]
     [InlineData("empty pause")]
+    [InlineData("negative distance")]
+    [InlineData("negative vertical accuracy")]
+    [InlineData("negative speed")]
+    [InlineData("negative segment")]
     public async Task InvalidUploadIsRejectedWithoutSavingAnActivity(string invalidField)
     {
         var token = await CreateSession();
@@ -212,6 +363,10 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
             "overlapping pauses" => valid with { Pauses = [new(100, 300), new(299, 400)] },
             "pause after finish" => valid with { Pauses = [new(900, 1001)] },
             "empty pause" => valid with { Pauses = [new(100, 100)] },
+            "negative distance" => valid with { DistanceMeters = -1 },
+            "negative vertical accuracy" => valid with { Points = [new(0, 0, 0, VerticalAccuracy: -1f), new(0, 0, 1000)] },
+            "negative speed" => valid with { Points = [new(0, 0, 0, Speed: -1f), new(0, 0, 1000)] },
+            "negative segment" => valid with { Points = [new(0, 0, 0, Segment: -1), new(0, 0, 1000)] },
             _ => throw new ArgumentOutOfRangeException(nameof(invalidField))
         };
         using var response = await Send(HttpMethod.Post, Path, token, JsonContent.Create(activity));
@@ -234,10 +389,12 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
 
     private static SaveActivity NewActivity() => new(Guid.NewGuid(),
         new DateTimeOffset(2025, 5, 1, 12, 0, 0, TimeSpan.FromHours(2)), 1000,
-        [new(51.5, -0.12, 0), new(51.51, -0.13, 1000)]);
+        [new(51.5, -0.12, 0), new(51.51, -0.13, 1000)], DistanceMeters: 1500);
 
     private static ActivitySummary Summary(SaveActivity activity) =>
-        new(activity.Id, activity.StartedAt.ToUniversalTime(), activity.DurationMs);
+        new(activity.Id, activity.StartedAt.ToUniversalTime(), activity.DurationMs,
+            activity.DurationMs - (activity.Pauses?.Sum(p => p!.EndElapsedMs - p.StartElapsedMs) ?? 0),
+            activity.DistanceMeters ?? 0);
 
     private async Task Upload(SaveActivity activity, string token)
     {

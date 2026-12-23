@@ -56,8 +56,18 @@ All activity endpoints require `Authorization: Bearer <token>`:
 - `POST /api/activities` saves one completed activity and returns `201` with its summary
   and a detail URL. Retrying the same ID under the same account returns `200`
   with the original summary and does not overwrite the route.
-- `GET /api/activities?offset=0&limit=50` lists the account's summaries, newest first,
-  without GPS points. The maximum limit is 100.
+- `GET /api/activities?offset=0&limit=50&archived=false` lists the account's summaries, newest first,
+  without GPS points. The maximum limit is 100. Omit `archived` to list both
+  active and archived activities; every summary and detail includes `archived`.
+- `PATCH /api/activities/{id}` with `{ "archived": true }` archives an activity
+  (or `false` restores it) without deleting its route and returns the updated
+  summary. A missing activity or one owned by another account returns `404`.
+- `GET /api/activities/changes?cursor=0&limit=50` returns edits since a cursor
+  without refetching all history: `{ cursor, hasMore, upserted, deleted }`.
+  `upserted` holds summaries of activities uploaded or archived/restored since
+  the cursor, `deleted` holds IDs deleted since then. Start with `cursor=0`,
+  apply the page, store the returned `cursor`, and repeat while `hasMore` is
+  true. The limit is 1–100.
 - `GET /api/activities/{id}` returns the summary and ordered timed points. A
   missing activity or one owned by another account returns `404`.
 - `DELETE /api/activities/{id}` deletes the caller's activity and GPS points,
@@ -88,6 +98,19 @@ Points are stored as PostGIS
 The Compose database image includes PostGIS. For external PostgreSQL, install
 PostGIS and ensure the extension exists or allow the API startup role to
 create it. Startup adds activity tables without dropping account data.
+
+### Point telemetry and summary metrics
+
+Each point may also carry optional `altitude` (meters), `verticalAccuracy`
+(meters, nonnegative), `speed` (m/s, nonnegative) and `segment` (integer,
+default `0`). Missing readings stay `null` and are returned as sent. Increment
+`segment` after a resume or a long GPS gap so clients can break the route line
+and restart elevation tracking.
+
+Uploads may include `distanceMeters`. When omitted, the server sums the
+distance between consecutive points within the same segment, skipping gaps over
+five minutes and speeds above 25 m/s. History summaries and activity detail
+return `activeDurationMs` and `distanceMeters`, so lists do not need GPS points.
 
 ### Pauses
 
