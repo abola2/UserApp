@@ -48,6 +48,14 @@ public partial class Program
                 && options.AbsoluteSessionLifetime >= options.RefreshTokenLifetime,
                 "Sessions requires positive lifetimes with AccessTokenLifetime <= RefreshTokenLifetime <= AbsoluteSessionLifetime.")
             .ValidateOnStart();
+        builder.Services.AddOptions<AccountOptions>()
+            .BindConfiguration(AccountOptions.Section);
+        builder.Services.AddOptions<RateLimitOptions>()
+            .BindConfiguration(RateLimitOptions.Section)
+            .Validate(options => options.GlobalPermitLimit > 0 && options.GlobalWindow > TimeSpan.Zero
+                && options.LoginPermitLimit > 0 && options.LoginWindow > TimeSpan.Zero,
+                "RateLimiting requires positive permit limits and windows.")
+            .ValidateOnStart();
         builder.Services.AddScoped<UserService>();
         builder.Services.AddScoped<ActivityService>();
         builder.Services.AddAuthentication(SessionAuthenticationHandler.SchemeName)
@@ -76,6 +84,7 @@ public partial class Program
         builder.Services.AddDbContext<UserDatabase>(options =>
             options.UseNpgsql(connectionString, postgres => postgres.UseNetTopologySuite()));
 
+        var rateLimits = builder.Configuration.GetSection(RateLimitOptions.Section).Get<RateLimitOptions>() ?? new();
         builder.Services.AddRateLimiter(options =>
         {
             options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
@@ -84,9 +93,9 @@ public partial class Program
                     factory: partition => new FixedWindowRateLimiterOptions
                     {
                         AutoReplenishment = true,
-                        PermitLimit = 100,
+                        PermitLimit = rateLimits.GlobalPermitLimit,
                         QueueLimit = 0,
-                        Window = TimeSpan.FromMinutes(1)
+                        Window = rateLimits.GlobalWindow
                     }));
 
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -94,8 +103,8 @@ public partial class Program
                 context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
                 _ => new FixedWindowRateLimiterOptions
                 {
-                    PermitLimit = 10,
-                    Window = TimeSpan.FromMinutes(1)
+                    PermitLimit = rateLimits.LoginPermitLimit,
+                    Window = rateLimits.LoginWindow
                 }));
         });
 

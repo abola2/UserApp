@@ -167,6 +167,55 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
         Assert.Equal(429, await PostLoginFrom(untrusted, "203.0.113.200"));
     }
 
+    [Fact]
+    public async Task RegistrationCanBeDisabledByConfiguration()
+    {
+        await Register();
+        await using var app = Program.BuildApplication(new WebApplicationOptions
+        {
+            ApplicationName = typeof(Program).Assembly.GetName().Name
+        }, builder =>
+        {
+            builder.Configuration["ConnectionStrings:DefaultConnection"] = database.ConnectionString;
+            builder.Configuration["Accounts:AllowRegistration"] = "false";
+            builder.WebHost.UseTestServer();
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+
+        using var blocked = await client.PostAsJsonAsync(RegisterPath, new { name = $"{_name}-blocked", password = Password });
+        Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
+
+        // Existing accounts can still sign in when registration is disabled.
+        using var login = await client.PostAsJsonAsync(LoginPath, new { name = _name, password = Password });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+    }
+
+    [Fact]
+    public async Task RateLimitsAreConfigurable()
+    {
+        await using var app = Program.BuildApplication(new WebApplicationOptions
+        {
+            ApplicationName = typeof(Program).Assembly.GetName().Name
+        }, builder =>
+        {
+            builder.Configuration["ConnectionStrings:DefaultConnection"] = database.ConnectionString;
+            builder.Configuration["RateLimiting:LoginPermitLimit"] = "2";
+            builder.WebHost.UseTestServer();
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var rejected = await client.PostAsJsonAsync(LoginPath, new { name = _name, password = Password });
+            Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+        }
+
+        using var limited = await client.PostAsJsonAsync(LoginPath, new { name = _name, password = Password });
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("Basic dGVzdA==")]

@@ -2,11 +2,15 @@ services:
   api:
     build: .
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${API_PORT:-8080}:8080"
     environment:
       ConnectionStrings__DefaultConnection: "Host=db;Database=userapp;Username=userapp;Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD first}"
       ActivityUpload__MaxPoints: "${ActivityUpload__MaxPoints:-100000}"
       ActivityUpload__MaxRequestBytes: "${ActivityUpload__MaxRequestBytes:-16777216}"
+      Accounts__AllowRegistration: "${Accounts__AllowRegistration:-true}"
+      RateLimiting__GlobalPermitLimit: "${RateLimiting__GlobalPermitLimit:-100}"
+      RateLimiting__LoginPermitLimit: "${RateLimiting__LoginPermitLimit:-10}"
+      ForwardedHeaders__KnownNetworks__0: "${ForwardedHeaders__KnownNetworks__0:-}"
     depends_on:
       db:
         condition: service_healthy
