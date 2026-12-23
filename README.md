@@ -2,19 +2,21 @@
 
 A user authentication system built with ASP.NET Core 10 and Entity Framework Core 10. Designed as a backend training exercise for learning modern API development and secure authentication patterns.
 
-## Running locally
+## Running with Docker Compose
 
-Start the API and PostgreSQL together with Docker Compose. Generate a local
-password once and reuse it when restarting the stack with the same database volume.
+Start the API and PostgreSQL together using the prebuilt images from GitHub
+Container Registry. Generate a password once into `.env` so it is persisted
+across restarts and reused with the same database volume:
 
 ```sh
-export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
-docker compose up --build
+[ -f .env ] || { printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env && chmod 600 .env; }
+docker compose pull
+docker compose up -d
 ```
 
 The API is available at `http://localhost:8080` (override the host port with
-`API_PORT`). `docker compose down` stops the stack without deleting the
-PostgreSQL data volume.
+`API_PORT`). To update to newer images, run `docker compose pull && docker compose up -d`.
+`docker compose down` stops the stack without deleting the PostgreSQL data volume.
 
 ### Deployment configuration
 
