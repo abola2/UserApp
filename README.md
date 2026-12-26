@@ -1,6 +1,6 @@
-# 📚 Simple Auth API
+# 📚 Simple Backend for user activity tracking
 
-A user authentication system built with ASP.NET Core 10 and Entity Framework Core 10. Designed as a backend training exercise for learning modern API development and secure authentication patterns.
+A user activity tracking system built with ASP.NET Core 10 and Entity Framework Core 10. 
 
 ## Running with Docker Compose
 
@@ -97,7 +97,7 @@ access token expires. On startup the API adds the `UserSessions` and
 if missing. If an existing database already contains duplicate names, resolve
 them before deploying this version.
 
-### Account tests
+### Tests
 
 With the .NET 10 SDK installed and Docker running, run `dotnet test` from the
 repository root. The xUnit suite hosts the real API and uses Testcontainers to
@@ -189,12 +189,3 @@ Uploads that omit pauses and previously saved activities have an empty pause
 list and an active duration equal to their total duration. Pause data is
 stored in the activity's `jsonb` metadata, not on individual GPS points.
 
-### Transfer compression
-
-For uploads, gzip the JSON bytes and send `Content-Type: application/json`
-and `Content-Encoding: gzip`. Plain JSON still works. The configured byte
-limit also applies to the decompressed JSON, and the point limit is unchanged.
-
-For history and activity detail, send `Accept-Encoding: gzip` to receive
-compressed JSON when negotiated. Browsers normally negotiate and decode
-this automatically; for example, use `curl --compressed` to do the same.
