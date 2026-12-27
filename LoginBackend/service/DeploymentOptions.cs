@@ -19,3 +19,14 @@ public sealed class RateLimitOptions
 
     public TimeSpan LoginWindow { get; set; } = TimeSpan.FromMinutes(1);
 }
+
+public sealed class PasswordHashingOptions
+{
+    public const string Section = "PasswordHashing";
+
+    public int DegreeOfParallelism { get; set; } = 8;
+
+    public int MemorySizeKb { get; set; } = 65_536;
+
+    public int Iterations { get; set; } = 4;
+}

@@ -13,25 +13,47 @@ using Xunit;
 
 namespace LoginBackend.Tests;
 
-public sealed class ActivityTests(AccountDatabase database) : IClassFixture<AccountDatabase>, IAsyncLifetime
+public sealed class ActivityTestHost : IAsyncLifetime
 {
-    private const string Path = "/api/activities";
-    private const int MaxPoints = 4;
-    private WebApplication _app = null!;
-    private HttpClient _client = null!;
+    internal const int MaxPoints = 4;
+    private readonly AccountDatabase _database = new();
+
+    public WebApplication App { get; private set; } = null!;
+    public string ValidationToken { get; private set; } = null!;
 
     public async Task InitializeAsync()
     {
-        _app = Program.BuildApplication(new WebApplicationOptions
-        {
-            ApplicationName = typeof(Program).Assembly.GetName().Name
-        }, builder =>
-        {
-            builder.Configuration["ConnectionStrings:DefaultConnection"] = database.ConnectionString;
-            builder.Configuration["ActivityUpload:MaxPoints"] = MaxPoints.ToString();
-            builder.WebHost.UseTestServer();
-        });
-        await _app.StartAsync();
+        await _database.InitializeAsync();
+        App = AccountDatabase.BuildTestApplication(
+            _database.ConnectionString,
+            relaxedRateLimits: true,
+            configure: builder => builder.Configuration["ActivityUpload:MaxPoints"] = MaxPoints.ToString());
+        await App.StartAsync();
+
+        using var client = App.GetTestClient();
+        ValidationToken = await ActivityTests.CreateSession(client);
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (App is not null)
+            await App.DisposeAsync();
+        await _database.DisposeAsync();
+    }
+}
+
+public sealed class ActivityTests : IClassFixture<ActivityTestHost>, IDisposable
+{
+    private const string Path = "/api/activities";
+    private const int MaxPoints = ActivityTestHost.MaxPoints;
+    private readonly ActivityTestHost _host;
+    private readonly WebApplication _app;
+    private readonly HttpClient _client;
+
+    public ActivityTests(ActivityTestHost host)
+    {
+        _host = host;
+        _app = host.App;
         _client = _app.GetTestClient();
     }
 
@@ -312,7 +334,7 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
     [InlineData("limit=101")]
     public async Task InvalidChangesQueryIsRejected(string query)
     {
-        using var response = await Send(HttpMethod.Get, $"{Path}/changes?{query}", await CreateSession());
+        using var response = await Send(HttpMethod.Get, $"{Path}/changes?{query}", _host.ValidationToken);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
@@ -322,7 +344,7 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
     [InlineData("limit=101")]
     public async Task InvalidPaginationIsRejected(string query)
     {
-        using var response = await Send(HttpMethod.Get, $"{Path}?{query}", await CreateSession());
+        using var response = await Send(HttpMethod.Get, $"{Path}?{query}", _host.ValidationToken);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
@@ -346,7 +368,7 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
     [InlineData("negative segment")]
     public async Task InvalidUploadIsRejectedWithoutSavingAnActivity(string invalidField)
     {
-        var token = await CreateSession();
+        var token = _host.ValidationToken;
         var valid = NewActivity();
         var activity = invalidField switch
         {
@@ -377,7 +399,7 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
     [Fact]
     public async Task UnsupportedUploadEncodingAdvertisesGzip()
     {
-        var token = await CreateSession();
+        var token = _host.ValidationToken;
         using var content = JsonContent.Create(NewActivity());
         content.Headers.ContentEncoding.Add("br");
         using var response = await Send(HttpMethod.Post, Path, token, content);
@@ -409,12 +431,14 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         return Assert.IsType<T>(await response.Content.ReadFromJsonAsync<T>());
     }
 
-    private async Task<string> CreateSession()
+    private Task<string> CreateSession() => CreateSession(_client);
+
+    internal static async Task<string> CreateSession(HttpClient client)
     {
         var credentials = new { name = $"activity-test-{Guid.NewGuid():N}", password = "an activity test password" };
-        using var registered = await _client.PostAsJsonAsync("/api/register", credentials);
+        using var registered = await client.PostAsJsonAsync("/api/register", credentials);
         Assert.Equal(HttpStatusCode.Created, registered.StatusCode);
-        using var login = await _client.PostAsJsonAsync("/api/login/user", credentials);
+        using var login = await client.PostAsJsonAsync("/api/login/user", credentials);
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
         var tokens = Assert.IsType<AuthTokens>(await login.Content.ReadFromJsonAsync<AuthTokens>());
         return tokens.AccessToken;
@@ -428,10 +452,5 @@ public sealed class ActivityTests(AccountDatabase database) : IClassFixture<Acco
         return await _client.SendAsync(request);
     }
 
-    public async Task DisposeAsync()
-    {
-        _client?.Dispose();
-        if (_app is not null)
-            await _app.DisposeAsync();
-    }
+    public void Dispose() => _client.Dispose();
 }
