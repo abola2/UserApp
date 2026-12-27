@@ -6,14 +6,18 @@ using Npgsql;
 
 namespace LoginBackend.service;
 
-public class UserService(UserDatabase database, IOptions<AuthSessionOptions> sessionOptions)
+public class UserService(
+    UserDatabase database,
+    IOptions<AuthSessionOptions> sessionOptions,
+    IOptions<PasswordHashingOptions>? passwordHashingOptions = null)
 {
     private readonly AuthSessionOptions _options = sessionOptions.Value;
+    private readonly PasswordHashingOptions? _passwordOptions = passwordHashingOptions?.Value;
 
     public async Task<User?> Register(UserRequest request, CancellationToken cancellationToken)
     {
         var salt = PasswordUtil.GenerateSalt(16);
-        var user = new User(request.Name, PasswordUtil.HashPassword(request.Password, salt), salt);
+        var user = new User(request.Name, PasswordUtil.HashPassword(request.Password, salt, _passwordOptions), salt);
         database.Users.Add(user);
         try
         {
@@ -31,7 +35,7 @@ public class UserService(UserDatabase database, IOptions<AuthSessionOptions> ses
     {
         var user = await database.Users
             .SingleOrDefaultAsync(u => u.Name == request.Name, cancellationToken);
-        if (user is null || !PasswordUtil.VerifyPassword(request.Password, user.Hash, user.Password))
+        if (user is null || !PasswordUtil.VerifyPassword(request.Password, user.Hash, user.Password, _passwordOptions))
         {
             return null;
         }

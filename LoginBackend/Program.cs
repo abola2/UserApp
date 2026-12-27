@@ -50,6 +50,13 @@ public partial class Program
             .ValidateOnStart();
         builder.Services.AddOptions<AccountOptions>()
             .BindConfiguration(AccountOptions.Section);
+        builder.Services.AddOptions<PasswordHashingOptions>()
+            .BindConfiguration(PasswordHashingOptions.Section)
+            .Validate(options => options.DegreeOfParallelism >= 1
+                && options.Iterations >= 1
+                && options.MemorySizeKb >= 8 * options.DegreeOfParallelism,
+                "PasswordHashing requires positive Iterations and DegreeOfParallelism with MemorySizeKb >= 8 * DegreeOfParallelism.")
+            .ValidateOnStart();
         builder.Services.AddOptions<RateLimitOptions>()
             .BindConfiguration(RateLimitOptions.Section)
             .Validate(options => options.GlobalPermitLimit > 0 && options.GlobalWindow > TimeSpan.Zero

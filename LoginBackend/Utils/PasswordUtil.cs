@@ -1,43 +1,37 @@
 using System.Security.Cryptography;
 using System.Text;
 using Konscious.Security.Cryptography;
+using LoginBackend.service;
 
 namespace LoginBackend.Utils;
 
 public class PasswordUtil
 {
-    public static byte[] HashPassword(string password, byte[] salt)
+    private static readonly PasswordHashingOptions DefaultOptions = new();
+
+    public static byte[] HashPassword(string password, byte[] salt, PasswordHashingOptions? options = null)
     {
-        using (var hasher = new Argon2id(Encoding.UTF8.GetBytes(password)))
+        var settings = options ?? DefaultOptions;
+        using var hasher = new Argon2id(Encoding.UTF8.GetBytes(password))
         {
-            hasher.Salt = salt;
-            hasher.DegreeOfParallelism = 8; // Number of threads
-            hasher.MemorySize = 65536; // 64 MB of memory
-            hasher.Iterations = 4; // Number of iterations
-            return hasher.GetBytes(32); // Get 32-byte hash
-        }
+            Salt = salt,
+            DegreeOfParallelism = settings.DegreeOfParallelism,
+            MemorySize = settings.MemorySizeKb,
+            Iterations = settings.Iterations
+        };
+        return hasher.GetBytes(32);
     }
-    
+
     public static byte[] GenerateSalt(int length)
     {
-        byte[] salt = new byte[length];
-        using (var rng = RandomNumberGenerator.Create())
-        {
-            rng.GetBytes(salt);
-        }
+        var salt = new byte[length];
+        RandomNumberGenerator.Fill(salt);
         return salt;
     }
-    
-    public static bool VerifyPassword(string password, byte[] salt, byte[] storedHash)
+
+    public static bool VerifyPassword(string password, byte[] salt, byte[] storedHash, PasswordHashingOptions? options = null)
     {
-        using (var hasher = new Argon2id(Encoding.UTF8.GetBytes(password)))
-        {
-            hasher.Salt = salt;
-            hasher.DegreeOfParallelism = 8;
-            hasher.MemorySize = 65536;
-            hasher.Iterations = 4;
-            byte[] newHash = hasher.GetBytes(32);
-            return CryptographicOperations.FixedTimeEquals(newHash, storedHash);
-        }
+        var newHash = HashPassword(password, salt, options);
+        return CryptographicOperations.FixedTimeEquals(newHash, storedHash);
     }
 }

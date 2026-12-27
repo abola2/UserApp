@@ -15,7 +15,29 @@ using Xunit;
 
 namespace LoginBackend.Tests;
 
-public sealed class AccountTests(AccountDatabase database) : IClassFixture<AccountDatabase>, IAsyncLifetime
+public sealed class AccountTestHost : IAsyncLifetime
+{
+    private readonly AccountDatabase _database = new();
+
+    public string ConnectionString => _database.ConnectionString;
+    public WebApplication App { get; private set; } = null!;
+
+    public async Task InitializeAsync()
+    {
+        await _database.InitializeAsync();
+        App = AccountDatabase.BuildTestApplication(ConnectionString, relaxedRateLimits: true);
+        await App.StartAsync();
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (App is not null)
+            await App.DisposeAsync();
+        await _database.DisposeAsync();
+    }
+}
+
+public sealed class AccountTests : IClassFixture<AccountTestHost>, IDisposable
 {
     private const string RegisterPath = "/api/register";
     private const string LoginPath = "/api/login/user";
@@ -26,22 +48,15 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
     private const string SessionsPath = "/api/sessions";
     private const string Password = "an account test password";
 
-    // xUnit creates a fresh host (and rate limiter) for each test.
-    private WebApplication _app = null!;
-    private HttpClient _client = null!;
+    private readonly AccountTestHost _host;
+    private readonly WebApplication _app;
+    private readonly HttpClient _client;
     private readonly string _name = $"account-test-{Guid.NewGuid():N}";
 
-    public async Task InitializeAsync()
+    public AccountTests(AccountTestHost host)
     {
-        _app = Program.BuildApplication(new WebApplicationOptions
-        {
-            ApplicationName = typeof(Program).Assembly.GetName().Name
-        }, builder =>
-        {
-            builder.Configuration["ConnectionStrings:DefaultConnection"] = database.ConnectionString;
-            builder.WebHost.UseTestServer();
-        });
-        await _app.StartAsync();
+        _host = host;
+        _app = host.App;
         _client = _app.GetTestClient();
     }
 
@@ -63,12 +78,17 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
     [Fact]
     public async Task RegistrationStoresSaltedPasswordHashes()
     {
-        await Register();
+        await using var app = AccountDatabase.BuildTestApplication(_host.ConnectionString, fastPasswordHashing: false);
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+
+        using var firstResponse = await client.PostAsJsonAsync(RegisterPath, new { name = _name, password = Password });
+        Assert.Equal(HttpStatusCode.Created, firstResponse.StatusCode);
         var otherName = $"{_name}-other";
-        using var response = await PostCredentials(RegisterPath, otherName, Password);
+        using var response = await client.PostAsJsonAsync(RegisterPath, new { name = otherName, password = Password });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
 
-        await using var scope = _app.Services.CreateAsyncScope();
+        await using var scope = app.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<UserDatabase>();
         var first = await db.Users.SingleAsync(user => user.Name == _name);
         var second = await db.Users.SingleAsync(user => user.Name == otherName);
@@ -122,20 +142,26 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
     [Fact]
     public async Task RepeatedLoginAttemptsAreRateLimited()
     {
+        await using var app = AccountDatabase.BuildTestApplication(_host.ConnectionString);
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+
         for (var attempt = 0; attempt < 10; attempt++)
         {
-            using var rejected = await PostCredentials(LoginPath, _name, Password);
+            using var rejected = await client.PostAsJsonAsync(LoginPath, new { name = _name, password = Password });
             Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
         }
 
-        using var limited = await PostCredentials(LoginPath, _name, Password);
+        using var limited = await client.PostAsJsonAsync(LoginPath, new { name = _name, password = Password });
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
     }
 
     [Fact]
     public async Task ForwardedHeadersPartitionRateLimitsForTrustedProxyAndIgnoreUntrustedSpoofing()
     {
-        var server = _app.GetTestServer();
+        await using var app = AccountDatabase.BuildTestApplication(_host.ConnectionString);
+        await app.StartAsync();
+        var server = app.GetTestServer();
         var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { name = _name, password = Password }));
 
         async Task<int> PostLoginFrom(IPAddress remoteIp, string forwardedFor)
@@ -171,15 +197,9 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
     public async Task RegistrationCanBeDisabledByConfiguration()
     {
         await Register();
-        await using var app = Program.BuildApplication(new WebApplicationOptions
-        {
-            ApplicationName = typeof(Program).Assembly.GetName().Name
-        }, builder =>
-        {
-            builder.Configuration["ConnectionStrings:DefaultConnection"] = database.ConnectionString;
-            builder.Configuration["Accounts:AllowRegistration"] = "false";
-            builder.WebHost.UseTestServer();
-        });
+        await using var app = AccountDatabase.BuildTestApplication(
+            _host.ConnectionString,
+            configure: builder => builder.Configuration["Accounts:AllowRegistration"] = "false");
         await app.StartAsync();
         using var client = app.GetTestClient();
 
@@ -194,15 +214,9 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
     [Fact]
     public async Task RateLimitsAreConfigurable()
     {
-        await using var app = Program.BuildApplication(new WebApplicationOptions
-        {
-            ApplicationName = typeof(Program).Assembly.GetName().Name
-        }, builder =>
-        {
-            builder.Configuration["ConnectionStrings:DefaultConnection"] = database.ConnectionString;
-            builder.Configuration["RateLimiting:LoginPermitLimit"] = "2";
-            builder.WebHost.UseTestServer();
-        });
+        await using var app = AccountDatabase.BuildTestApplication(
+            _host.ConnectionString,
+            configure: builder => builder.Configuration["RateLimiting:LoginPermitLimit"] = "2");
         await app.StartAsync();
         using var client = app.GetTestClient();
 
@@ -593,8 +607,8 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
     public async Task SessionSchemaUpgradesLegacyDatabaseWithoutDataLoss()
     {
         var tempDbName = $"legacy_{Guid.NewGuid():N}";
-        var adminBuilder = new NpgsqlConnectionStringBuilder(database.ConnectionString) { Database = "postgres" };
-        var legacyBuilder = new NpgsqlConnectionStringBuilder(database.ConnectionString) { Database = tempDbName };
+        var adminBuilder = new NpgsqlConnectionStringBuilder(_host.ConnectionString) { Database = "postgres" };
+        var legacyBuilder = new NpgsqlConnectionStringBuilder(_host.ConnectionString) { Database = tempDbName };
 
         await using var admin = new NpgsqlConnection(adminBuilder.ConnectionString);
         await admin.OpenAsync();
@@ -625,25 +639,11 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
                 await seed.ExecuteNonQueryAsync();
             }
 
-            await using var upgradedApp = Program.BuildApplication(new WebApplicationOptions
-            {
-                ApplicationName = typeof(Program).Assembly.GetName().Name
-            }, builder =>
-            {
-                builder.Configuration["ConnectionStrings:DefaultConnection"] = legacyBuilder.ConnectionString;
-                builder.WebHost.UseTestServer();
-            });
+            await using var upgradedApp = AccountDatabase.BuildTestApplication(legacyBuilder.ConnectionString);
             await upgradedApp.StartAsync();
 
             // Starting a second host against the upgraded database must be idempotent.
-            await using var restartedApp = Program.BuildApplication(new WebApplicationOptions
-            {
-                ApplicationName = typeof(Program).Assembly.GetName().Name
-            }, builder =>
-            {
-                builder.Configuration["ConnectionStrings:DefaultConnection"] = legacyBuilder.ConnectionString;
-                builder.WebHost.UseTestServer();
-            });
+            await using var restartedApp = AccountDatabase.BuildTestApplication(legacyBuilder.ConnectionString);
             await restartedApp.StartAsync();
 
             await using (var scope = restartedApp.Services.CreateAsyncScope())
@@ -738,10 +738,5 @@ public sealed class AccountTests(AccountDatabase database) : IClassFixture<Accou
     private static string Hash(string token) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 
-    public async Task DisposeAsync()
-    {
-        _client?.Dispose();
-        if (_app is not null)
-            await _app.DisposeAsync();
-    }
+    public void Dispose() => _client.Dispose();
 }
